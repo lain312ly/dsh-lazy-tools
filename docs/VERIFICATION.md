@@ -289,4 +289,25 @@ unmentioned — the model could only find it by guessing a `toolbox_search` quer
 Not verified live: installing a real plugin while a session is running — the `tools/change` path is exercised by unit
 tests and by the earlier preset-switch evidence, but no plugin was installed during this check.
 
+## 0.1.7 — newly installed plugins land in the resident layer (2026-11-30)
+
+The owner asked for the opposite of the 0.1.6.1 behaviour: a tool that arrives with a plugin install should be usable at
+once, not hidden until a census measures it.
+
+| Check | Observation |
+| --- | --- |
+| live adoption | the disabled-but-installed bundle `dsh-see-now` was enabled, which registered the global tool `see_now`; the very next `toolbox_status` reported `census.newTools: ["see_now"]`, `newToolsPolicy: "resident"`, and `visible` grew 9 → **10** with `see_now` in it — no `toolbox_load` needed |
+| the record | `~/.dsh/lazy-tools/adopted.json` contained `{"version":1,"adopted":["see_now"]}` |
+| disabling the bundle again | `visible` went back to the 9 mounted tools; the adopted name stayed in the record (inert: a name outside the composition is never denied), and the next census prunes names the installation no longer registers |
+| adoption survives a restart | unit test: a second plugin instance, where the tool is pre-existing and therefore undetectable, still has it resident from `adopted.json` |
+| preset tools are not adopted | unit test: a tool that exists only in the agent's own scope stays deferred, so a new session cannot override the census |
+| the census takes over | unit test: a measured-but-rare adopted tool is dropped from the adopted set and deferred |
+| the switch works | unit test: `newTools: "deferred"` restores hide-first, catalogue announcement included |
+| unit gate | `npm test` **26/26** (5 adoption tests), `npm run check` pass under Node 24.19.0 |
+
+Not verified: a plugin whose tools register *before* this plugin's first load (they are part of the baseline by design, so
+they stay deferred until measured); and a session that is already mid-turn when the install happens — the
+`tools/change` handler is the same path the preset-switch evidence covers.
+
+
 

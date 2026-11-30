@@ -4,6 +4,28 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.7] — 2026-11-30
+
+### Changed
+
+- **a plugin installed while DSH runs now puts its tools straight into the
+  resident layer** (`newTools: "resident"`, the new default). A tool that was
+  just registered has no history, so the census cannot judge it and hiding it
+  only costs a load step before the first use. Previously such a tool waited in
+  the deferred layer until a monthly census happened to measure it.
+- the adopted set is persisted at `$DSH_HOME/lazy-tools/adopted.json` and
+  restored on load: after a restart those tools are pre-existing, so nothing
+  would re-adopt them and they would silently fall back to deferred.
+- once a census measures an adopted name (it was called inside the window) the
+  name leaves the adopted set and the census rule takes over; names the
+  installation no longer registers are pruned as well.
+- only the **global** registry counts as a source of new tools. Tools a preset
+  registers in its own scope (`read`/`write`/`pwsh`) appear for the first time in
+  every new session, and adopting those would override the census on every
+  conversation.
+- `newTools: "deferred"` keeps the old hide-first behaviour, and
+  `toolbox_status.census` now reports `newTools` and `newToolsPolicy`.
+
 ## [0.1.6.1] — 2026-11-27
 
 ### Fixed

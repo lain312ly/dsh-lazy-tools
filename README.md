@@ -11,7 +11,7 @@
 > It never makes a tool unavailable: it only changes when a tool appears in the tool table, and the model can restore
 > any hidden tool in one step.
 >
-> Install: **Plugin Manager → Install bundle → `github:lain312ly/dsh-lazy-tools#v0.1.6.1`**
+> Install: **Plugin Manager → Install bundle → `github:lain312ly/dsh-lazy-tools#v0.1.7`**
 
 ## 它解决的问题
 
@@ -54,10 +54,10 @@
 **方式一：GUI**（推荐）— 打开插件管理，安装 bundle，填：
 
 ```
-github:lain312ly/dsh-lazy-tools#v0.1.6.1
+github:lain312ly/dsh-lazy-tools#v0.1.7
 ```
 
-**方式二：让 agent 装** — 对 agent 说「安装 `github:lain312ly/dsh-lazy-tools#v0.1.6.1` 这个 bundle」，
+**方式二：让 agent 装** — 对 agent 说「安装 `github:lain312ly/dsh-lazy-tools#v0.1.7` 这个 bundle」，
 它会调用 `plugin_manager` 的 `install_bundle`（target 同上）。
 
 **方式三：手动** — 往 `~/.dsh/profiles/<profile>/package.json` 加依赖与 bundle 条目：
@@ -65,7 +65,7 @@ github:lain312ly/dsh-lazy-tools#v0.1.6.1
 ```json
 {
   "dependencies": {
-    "dsh-lazy-tools": "github:lain312ly/dsh-lazy-tools#v0.1.6.1"
+    "dsh-lazy-tools": "github:lain312ly/dsh-lazy-tools#v0.1.7"
   },
   "dsh": {
     "profile": {
@@ -99,6 +99,7 @@ github:lain312ly/dsh-lazy-tools#v0.1.6.1
 | `searchLimit` | `8` | `toolbox_search` 默认返回条数，上限 50 |
 | `statusTool` | `true` | 是否注册 `toolbox_status` |
 | `resumePreserve` | `true` | 续聊时把历史里已声明的工具视为已加载 |
+| `newTools` | `"resident"` | 装插件时新注册的工具放哪层：`"resident"`（直接常驻）/ `"deferred"`（先藏起来等普查） |
 | `census.enabled` | `true` | 是否定期自动普查 |
 | `census.intervalDays` | `30` | 两次普查的间隔天数，**`0` = 只手动跑**（`toolbox_census`） |
 | `census.windowDays` | `30` | 统计窗口 |
@@ -128,7 +129,14 @@ github:lain312ly/dsh-lazy-tools#v0.1.6.1
 - 日均 ≥`minCallsPerDay`（默认 3）且 schema ≤`maxSchemaChars`（默认 1500 字符）→ 常驻；
 - 日均 ≥`dominantCallsPerDay`（默认 50）→ 无论 schema 多大都常驻（`pwsh` 就是这一条保住的：schema 5.0k，
   但日均 60 次，藏它只会给每个会话加一步加载）；
-- 其余 → 延迟层；`run_code` 永远常驻且不能写进 `visible`；`toolbox_*` 四个工具自动可用。
+- 其余 → 延迟层；`run_code` 永远常驻且不能写进 `visible`；`toolbox_*` 四个工具自动可用；
+- **新装插件的工具不参与这条判定**，它们直接常驻（见下）。
+
+装插件时新注册的工具没有历史可查，所以 `newTools`（默认 `"resident"`）让它们当场进常驻层，并记进
+`~/.dsh/lazy-tools/adopted.json`（重启后仍然常驻）。等普查真的测到它——也就是它在窗口里被调用过——就从
+`adopted.json` 里删掉，交回上面那条规则判定（用得少就掉回延迟层）。注意「新」只认**全局注册表**里后来出现的名字：
+预设自己 scope 里注册的工具（`read`/`write`/`pwsh` 之类）不算新工具，否则每个新会话都会破坏普查的结论。
+想恢复旧行为（先藏起来、等普查）就设 `newTools: "deferred"`。
 
 统计口径（诚实版）：只读本机会话日志，只统计窗口内、最近的 `maxSessions` 个会话（默认 200，够覆盖一个月的常规使用）；
 分母用**实际覆盖的天数**而不是固定 30 天，所以刚用几天的新机器不会因为「除以 30」而把所有工具都判成低频；
@@ -186,9 +194,9 @@ python scripts/tool-census.py --json     # 机器可读，便于自己再加工
 
 几条实操建议：
 
-- **新装的插件工具默认进延迟层**：它没被统计过，常驻名单里就不会有它。新会话里它会出现在提示词目录里，
-  `toolbox_search` / `toolbox_load` 随时能拿到；**已经开着的会话**在 0.1.6.1 起也会重建目录（v0.1.6 之前那份
-  冻结的目录不会提它）。想让它一开始就常驻，写进 `visible`，或者等下一次普查按真实用量判定；
+- **新装插件的工具直接进常驻层**（0.1.7 起，`newTools: "resident"` 是默认）：插件在 DSH 运行时注册的新工具
+  没有历史可查，藏起来只会让你多点一步，所以它们当场就可调用，并记在 `~/.dsh/lazy-tools/adopted.json` 里——重启也仍是常驻。
+  等普查真的测到它了，就交回普查判定（用得少就会掉回延迟层）。想恢复「先藏起来」的旧行为就设 `newTools: "deferred"`；
 - **延迟层最划算的是「schema 大、频率低」的工具**（`subagent`、`workflow`、`office_*`、`cua_driver_native__*`）——
   它们一年也用不了几次，却每次都在占位置；
 - **不要为了省字符把高频小工具藏起来**：`read`/`grep`/`todo_write` 这种几百字符、一天几十次的，藏了只会多一步加载；

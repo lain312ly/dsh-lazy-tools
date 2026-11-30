@@ -70,6 +70,20 @@
 - 生效时会重建每个活着的 agent 的限制，并让已冻结的提示词目录在下一次组装时重算；
 - `visible` 始终是叠加项：用户钉住的工具不会被普查挤掉；`census.apply: false` 只记录不改动。
 
+## 新装插件的工具：直接进常驻层
+
+装插件时注册的工具**没有任何历史**，普查无从判断，藏起来只会让第一次使用多一步。所以（`newTools: "resident"`，默认）：
+
+- 插件在 DSH 运行期间注册的**全局**工具，会在 `tools/change` 的处理里被识别为「新工具」，加入常驻层并立刻对活着的
+  会话生效（`globalDefinitions()` 在重建 deny 表之前先读一遍全局注册表，否则这一轮它会被自己藏掉）；
+- 采纳集合写到 `$DSH_HOME/lazy-tools/adopted.json`，重启后仍然常驻——否则重启后它们就成了「已存在」，
+  再也不会被识别为新工具，会静默掉回延迟层；
+- 普查一旦**测到**这个名字（窗口内被调用过），就把它从采纳集合里删掉，交回普查规则判定；
+  安装里已经没有的名字也一并清掉；
+- 只认全局注册表：预设自己 scope 里注册的工具（`read`/`write`/`pwsh` 等）每个新会话都会第一次出现，
+  如果把它们也算「新」，普查的结论每次都被冲掉；
+- `newTools: "deferred"` 恢复旧行为（先藏起来，靠 `toolbox_search` / `toolbox_load` 或下一轮普查）。
+
 ## 配置（`cordis.patch.yml` 的 `lazy-tools` 行）
 
 | 键 | 默认 | 说明 |
@@ -80,6 +94,7 @@
 | `searchLimit` | `8` | `toolbox_search` 默认返回条数，上限 50 |
 | `statusTool` | `true` | 是否注册 `toolbox_status` |
 | `resumePreserve` | `true` | 续聊时把历史里已声明的工具视为已加载 |
+| `newTools` | `"resident"` | 装插件时新注册的工具放哪层：`"resident"` / `"deferred"` |
 | `census.enabled` | `true` | 是否定期自动普查 |
 | `census.intervalDays` | `30` | 间隔天数，`0` = 只手动 |
 | `census.windowDays` | `30` | 统计窗口 |

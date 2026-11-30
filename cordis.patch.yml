@@ -8,6 +8,11 @@
         searchLimit: 8
         statusTool: true
         resumePreserve: true
+        # A plugin installed while DSH runs registers tools we have no history
+        # for: "resident" makes them callable immediately (and remembers them in
+        # <DSH_HOME>/lazy-tools/adopted.json); "deferred" keeps the old
+        # hide-first behaviour.
+        newTools: resident
         # The resident layer re-calibrates from this machine's own tool calls.
         # The interval counts from the end of the last census, not from install;
         # set intervalDays: 0 to keep it manual (toolbox_census).

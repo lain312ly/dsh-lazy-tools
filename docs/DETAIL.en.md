@@ -82,6 +82,22 @@ The resident layer is not a frozen constant; it is re-derived from this machine'
 - `visible` always adds on top: a tool you pin is never squeezed out by the census, and `census.apply: false` records the
   measurement without altering the layer.
 
+## A newly installed plugin's tools go straight to the resident layer
+
+Tools registered by a plugin install have no history at all, so the census cannot judge them and hiding them only adds a
+load step before the first use. Hence `newTools: "resident"` (the default):
+
+- a **global** tool registered while DSH is running is recognised as new inside the `tools/change` handler and joins the
+  resident layer immediately for live sessions (`globalDefinitions()` is read before the deny lists are rebuilt —
+  otherwise this very pass would hide it again);
+- the adopted set is written to `$DSH_HOME/lazy-tools/adopted.json` and restored on load. Without that, a restart would
+  make those tools pre-existing, nothing would adopt them again, and they would silently fall back to deferred;
+- once a census actually **measures** the name (it was called inside the window), the name leaves the adopted set and the
+  census rule takes over; names the installation no longer registers are pruned too;
+- only the global registry counts: tools a preset registers in its own scope (`read`/`write`/`pwsh`) appear for the
+  first time in every new session, and treating those as "new" would break the census on every conversation;
+- `newTools: "deferred"` restores the old hide-first behaviour.
+
 ## Configuration (the `lazy-tools` row in `cordis.patch.yml`)
 
 | Key | Default | Meaning |
@@ -92,6 +108,7 @@ The resident layer is not a frozen constant; it is re-derived from this machine'
 | `searchLimit` | `8` | Default result count for `toolbox_search`, capped at 50 |
 | `statusTool` | `true` | Register `toolbox_status` |
 | `resumePreserve` | `true` | Treat tools declared earlier in the session as loaded on resume |
+| `newTools` | `"resident"` | Where a plugin install's new tools go: `"resident"` / `"deferred"` |
 | `census.enabled` | `true` | Run the scheduled census at all |
 | `census.intervalDays` | `30` | Days between runs; `0` keeps it manual |
 | `census.windowDays` | `30` | Look-back window |

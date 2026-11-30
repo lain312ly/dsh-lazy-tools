@@ -42,6 +42,9 @@ const RUN_CODE = 'run_code'
 /** Where the census keeps its result: `<DSH_HOME>/lazy-tools/census.json`. */
 const CENSUS_RECORD = join('lazy-tools', 'census.json')
 
+/** Where tools adopted on registration are remembered: `<DSH_HOME>/lazy-tools/adopted.json`. */
+const ADOPTED_RECORD = join('lazy-tools', 'adopted.json')
+
 /** Upper bound on one `setTimeout`, so a long interval survives clock changes.
  *
  * A delay above this is re-armed in steps instead of being trusted to fire
@@ -108,6 +111,7 @@ function normalizeConfig(raw) {
     searchLimit: 8,
     statusTool: true,
     resumePreserve: true,
+    newTools: 'resident',
     census: { ...DEFAULT_CENSUS },
   }
   if (raw === null || typeof raw !== 'object') return config
@@ -121,6 +125,7 @@ function normalizeConfig(raw) {
   }
   if (typeof raw.statusTool === 'boolean') config.statusTool = raw.statusTool
   if (typeof raw.resumePreserve === 'boolean') config.resumePreserve = raw.resumePreserve
+  if (raw.newTools === 'resident' || raw.newTools === 'deferred') config.newTools = raw.newTools
 
   const census = raw.census
   if (census !== null && typeof census === 'object') {
@@ -187,6 +192,16 @@ export function apply(ctx, rawConfig) {
   const agents = new Map()
   /** Every tool definition this plugin has observed, from the global or an agent view. */
   const universe = new Map()
+  /** Global tools that appeared after this instance started watching.
+   *
+   * A plugin installed while DSH runs registers its tools now, so they carry no
+   * history: the census cannot have measured them and hiding them would only
+   * cost a load step before the first use. They stay resident until a census
+   * measures them, and survive restarts through `adopted.json`.
+   */
+  const adopted = new Set()
+  /** Set once the pre-existing registry has been recorded; only later additions count. */
+  let baselined = false
   /** Last census result this instance adopted, or `undefined` before the first run. */
   let census = undefined
   /** When the current census was taken (ms), restored from the record on load. */
@@ -202,11 +217,12 @@ export function apply(ctx, rawConfig) {
     console.warn(`[lazy-tools] ${message}${detail === '' ? '' : `: ${detail}`}`)
   }
 
-  /** Names in the resident layer right now: static fallback, census, user additions.
+  /** Names in the resident layer right now.
    *
-   * The census replaces the shipped default only when it ran and `census.apply`
-   * is on; `visible` stays additive in every case, so a user override never
-   * disappears because a tool got quiet.
+   * Four inputs, all additive: the census result (or the shipped default before
+   * one exists), the user's `visible`, tools adopted because they were installed
+   * while the plugin was running, and finally `run_code`'s exemption is applied
+   * by the callers.
    */
   function residentSet() {
     if (residentCache !== undefined) return residentCache
@@ -214,6 +230,7 @@ export function apply(ctx, rawConfig) {
     const set = new Set()
     for (const name of base) if (name !== RUN_CODE) set.add(name)
     for (const name of config.visible) if (name !== RUN_CODE) set.add(name)
+    for (const name of adopted) if (name !== RUN_CODE) set.add(name)
     residentCache = set
     return set
   }
@@ -223,9 +240,42 @@ export function apply(ctx, rawConfig) {
     residentCache = undefined
   }
 
-  const absorb = definitions => {
+  /** The layer a set of census-resident names would produce, for reporting. */
+  function layerOf(names) {
+    const set = new Set()
+    for (const name of names) if (name !== RUN_CODE) set.add(name)
+    for (const name of config.visible) if (name !== RUN_CODE) set.add(name)
+    for (const name of adopted) if (name !== RUN_CODE) set.add(name)
+    return [...set].sort()
+  }
+
+  /** Take one newly registered global tool into the resident layer.
+   *
+   * Only the global registry is watched: tools a preset registers in its own
+   * scope are not "a plugin you just installed", and adopting them would defeat
+   * the census on every new session.
+   *
+   * @param toolName - the tool that just appeared.
+   */
+  function adopt(toolName) {
+    if (config.newTools !== 'resident') return
+    if (toolName === RUN_CODE || TOOLBOX.includes(toolName)) return
+    if (adopted.has(toolName)) return
+    adopted.add(toolName)
+    invalidateResident()
+    saveAdopted()
+    warn(`"${toolName}" appeared after load, so it joined the resident layer`)
+  }
+
+  /**
+   * @param definitions - definitions to record.
+   * @param global - whether these came from the global registry, which is the
+   * only source that can prove a tool was just installed.
+   */
+  const absorb = (definitions, global = false) => {
     const snapshot = new Map()
     for (const definition of definitions) {
+      if (global && baselined && !universe.has(definition.name)) adopt(definition.name)
       snapshot.set(definition.name, definition)
       universe.set(definition.name, definition)
     }
@@ -235,7 +285,7 @@ export function apply(ctx, rawConfig) {
   /** Global registry view, added to the universe. */
   function globalDefinitions() {
     try {
-      return absorb(ctx.tools.definitions())
+      return absorb(ctx.tools.definitions(), true)
     } catch (error) {
       warn('could not read the global tool registry', error)
       return new Map()
@@ -251,6 +301,14 @@ export function apply(ctx, rawConfig) {
       return new Map()
     }
   }
+
+  // Adoption bootstrap: restore what earlier runs adopted, then record the
+  // registry as it stands. Anything we have never seen *after* this line is a
+  // plugin installed while DSH was running, so it joins the resident layer
+  // instead of waiting for a census that cannot know it yet.
+  loadAdoptedRecord()
+  globalDefinitions()
+  baselined = true
 
   /** Names this plugin would hide for one agent, given its activated set. */
   function denyFor(snapshot, activated) {
@@ -554,6 +612,10 @@ export function apply(ctx, rawConfig) {
       refreshQueued = false
       mutating = true
       try {
+        // Read the global registry first: a plugin installed just now is only
+        // visible here, and adopting it has to land before the deny lists are
+        // rebuilt or the new tools would be hidden for this pass.
+        globalDefinitions()
         for (const state of agents.values()) applyRestriction(state)
       } finally {
         mutating = false
@@ -600,6 +662,48 @@ export function apply(ctx, rawConfig) {
   /** Absolute path of the census record. */
   function censusPath() {
     return join(dshHome(), CENSUS_RECORD)
+  }
+
+  /** Absolute path of the adopted-tools record. */
+  function adoptedPath() {
+    return join(dshHome(), ADOPTED_RECORD)
+  }
+
+  /** Restore the tools adopted by earlier runs, so a restart keeps them resident.
+   *
+   * Without this a newly installed plugin's tools would survive only until the
+   * next restart: after one they are pre-existing, so nothing would adopt them.
+   */
+  function loadAdoptedRecord() {
+    let text
+    try {
+      text = readFileSync(adoptedPath(), 'utf8')
+    } catch {
+      return
+    }
+    try {
+      const record = JSON.parse(text)
+      if (record === null || typeof record !== 'object' || !Array.isArray(record.adopted)) return
+      for (const name of record.adopted) {
+        if (typeof name === 'string' && name.length > 0) adopted.add(name)
+      }
+      invalidateResident()
+    } catch (error) {
+      warn('could not parse the adopted-tools record', error)
+    }
+  }
+
+  /** Persist the adopted set; a failure only costs the next restart the list. */
+  function saveAdopted() {
+    const path = adoptedPath()
+    try {
+      mkdirSync(dirname(path), { recursive: true })
+      const temporary = `${path}.tmp`
+      writeFileSync(temporary, `${JSON.stringify({ version: 1, adopted: [...adopted].sort() }, null, 2)}\n`, 'utf8')
+      renameSync(temporary, path)
+    } catch (error) {
+      warn('could not write the adopted-tools record', error)
+    }
   }
 
   /** Adopt a persisted census result, if it matches the current thresholds. */
@@ -843,12 +947,31 @@ export function apply(ctx, rawConfig) {
         truncated,
         rows,
         resident,
+        adopted: [...adopted].sort(),
         applied: !dryRun && config.census.apply,
         dryRun,
       }
       if (dryRun) return result
       censusAt = result.lastAt
       census = result
+      // A measured tool is the census's business again: drop it from the adopted
+      // set so it can go back to the deferred layer when its usage says so. A
+      // name the installation no longer registers is dropped as well.
+      let adoptedChanged = false
+      for (const row of rows) {
+        if (adopted.delete(row.name)) adoptedChanged = true
+      }
+      for (const name of [...adopted]) {
+        if (!universe.has(name)) {
+          adopted.delete(name)
+          adoptedChanged = true
+        }
+      }
+      if (adoptedChanged) {
+        invalidateResident()
+        saveAdopted()
+        result.adopted = [...adopted].sort()
+      }
       if (config.census.apply) reapplyAll()
       else invalidateResident()
       saveCensusRecord(result)
@@ -1096,9 +1219,10 @@ export function apply(ctx, rawConfig) {
         const previous = [...residentSet()].sort()
         const result = await runCensus({ dryRun })
         if (result.ok !== true) throw new Error(`census failed: ${result.error}`)
-        // What this run measured (merged with the user's additions), and what
-        // the session is actually running on. A dry run reports the former.
-        const measured = [...new Set([...result.resident, ...config.visible])].sort()
+        // What this run measured (merged with the user's additions and the tools
+        // adopted on registration), and what the session is actually running on.
+        // A dry run reports the former.
+        const measured = layerOf(result.resident)
         const inForce = result.applied === true ? [...residentSet()].sort() : previous
         const measuredSet = new Set(measured)
         const previousSet = new Set(previous)
@@ -1115,6 +1239,7 @@ export function apply(ctx, rawConfig) {
           sampleTruncated: result.truncated,
           thresholds: censusThresholds(),
           resident: measured,
+          newTools: result.adopted,
           inForce,
           added: measured.filter(name => !previousSet.has(name)),
           removed: previous.filter(name => !measuredSet.has(name)),
@@ -1203,6 +1328,9 @@ export function apply(ctx, rawConfig) {
               calls: census === undefined ? null : census.calls,
               residentCount: residentSet().size,
               record: censusPath(),
+              newToolsPolicy: config.newTools,
+              newTools: [...adopted].sort(),
+              adoptedRecord: adoptedPath(),
             },
           }
         },
