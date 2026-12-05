@@ -1,15 +1,60 @@
 # 维护记录
 
 每周六 08:00 有一个会话任务做插件可用性检测：跑 `npm run check` / `npm test`、用真实会话冒烟、
-把结论写回这里并推到 `main`；发现 bug 就修，小修在当前次版本线上发四段 tag（现在 `v0.1.6.x`），
-大问题发下一个次版本（现在 `v0.1.7`），规则见 [CONTRIBUTING](../CONTRIBUTING.md#版本号规则)。
+把结论写回这里并推到 `main`；发现 bug 就修，小修在当前次版本线上发四段 tag（现在 `v0.1.8.x`），
+大问题发下一个次版本（现在 `v0.1.9`），规则见 [CONTRIBUTING](../CONTRIBUTING.md#版本号规则)。
 
 **新记录加在表格顶部**，详情写在该行对应的分节里。表格只放结论与证据指针，长内容进分节。
 
 | 日期 | DSH / Desktop | 结论 | 发版 | 详情 |
 | --- | --- | --- | --- | --- |
+| 2026-12-05（定时） | 0.2.2-rc.5 / 2.0.24-next（未变） | **0.1.7 回归：新工具采纳吞掉整个工具面，`restricted:false`**；已修 | `v0.1.8` | 本节 |
 | 2026-11-28（定时） | 0.2.2-rc.5 / 2.0.24-next（未变） | 可用，无改动 | 未发版 | 本节 |
 | 2026-11-24（手动，非定时） | 0.2.2-rc.5 / 2.0.24-next | 可用；顺手修掉提示词目录的误报 | `v0.1.5.1` | 本节 |
+
+## 2026-12-05 — 定时周检：抓到 0.1.7 的采纳回归并发布 0.1.8
+
+**结论**：**不可用**（插件开着但什么都没藏）。已修复并发 `v0.1.8`，修完复测恢复 `restricted: true`。
+
+**环境**：`dsh-desktop-next 2.0.24-next`、`@deepseek-ai/dsh 0.2.2-rc.5`、Electron 44.7.0（宿主 Node 24.21.0），
+与上周一致。
+
+**静态**：`npm run check` 通过；`npm test` 22/22（当时）——**单测没抓到，因为缺的是跨运行的状态**。
+
+**症状**（本会话 `toolbox_status`，插件 v0.1.7）：
+
+- `restricted: false`、`agentToolCount: 52` == `composedToolCount: 52`、`awaitingCount: 0`；
+- `census.residentCount: 102`，`census.newTools` 列了 **93** 个名字：56 个 `cua_driver_native__*`、18 个
+  `mcp__windows__*`，以及 `team_task_*`、`schedule_*`、`sidebar_open`、`working_directory`、`fl_bash`、`create_skill` 等；
+- 独立子代理 `weekly-smoke` 从它那一侧看到同样现象（`residentCount: 102`、`newTools: 102`），并报告
+  `toolbox_load(["list_subagent_models"])` 返回 `alreadyAvailable`——那个工具也被「采纳」了。
+
+`restricted: false` 的含义要说清：deny 表为空 → 不再调用 `restrict()` → 整个工具面原样发给模型，插件等于自我关闭。
+
+**根因**：0.1.7 把「本次实例加载后第一次出现的全局工具」当成「你刚装的插件」。但**启动不是安装**：MCP 服务器、
+CUA 驱动是在宿主起来之后异步注册工具的，而 lazy-tools 加载得早，于是这些注册全被当成装插件。
+根本问题是判定只在进程内做，没有跨运行的记忆。
+
+**修法**（`v0.1.8`）：记录里同时保存两份集合——`known`（历次运行见过的全局工具名）与 `adopted`（仍在常驻层的采纳项），
+落盘 `~/.dsh/lazy-tools/registry.json`；采纳条件改为「这次出现，且从没在任何一次运行里出现过」。另外：
+
+- **第一次运行只写基线**（那次不采纳），否则全新安装第一次启动就会把启动注册全吞了；
+- 采纳集合超过 32 个整体忽略并告警，防止同类错误再次静默关掉插件；
+- 记录从 `adopted.json` 换成 `registry.json`（要存两份集合），旧文件直接忽略。
+
+**验证**：
+
+| 检查 | 观察 |
+| --- | --- |
+| 回归用例 | 新增「上一次运行见过的启动注册不算新」：不加门控 `26/28`，加门控 `28/28` |
+| 首次运行 | 新增「没有记录的那次只写基线」：工具保持延迟，基线 `known` 非空 |
+| 采纳仍生效 | 既有用例：从没见过的工具当场可调用、持久化、被普查测到后交回普查 |
+| 变异检查 | 去掉 `previousKnown.has` / `recordLoaded` 后恰好这两个新用例失败（`26/28`），恢复即 `28/28` |
+| 状态修复 | 删掉坏的 `adopted.json` + 重载插件后：`restricted: true`、`residentCount: 9`、`newTools: []`、`awaitingCount: 4`；新 `registry.json` 记了 **97** 个 known（含 56 个 CUA、18 个 Windows-MCP），`adopted` 为 0 |
+| CI | v0.1.8 tag `608ab6d` 的 Actions 绿 |
+
+**未验证**：修好之后没有再做「真装一个插件」的端到端（这周的时间花在修回归上）；`registry.json` 里 `known` 只增不减，
+所以「卸载后再装同一个插件」不会被当成新工具（保守行为，已在文档写明）。
 
 ## 2026-11-28 — 定时周检（首跑）
 
