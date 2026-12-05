@@ -357,22 +357,32 @@ test('prompt catalog is empty when the agent has nothing deferred', () => {
   assert.equal(harness.catalog({ agent, scope: agent }), '')
 })
 
+/** Start one plugin instance over the shared DSH_HOME: a single DSH run. */
+function runPlugin(options) {
+  const harness = createHarness()
+  apply(harness.ctx, options)
+  return harness
+}
+
+const settle = () => new Promise(resolve => setTimeout(resolve, 0))
+
 test('a plugin installed while running puts its tools straight into the resident layer', async () => {
   const sandbox = censusSandbox()
   try {
-    const harness = createHarness()
-    apply(harness.ctx, { visible: ['read'], promptSection: true, statusTool: true })
+    // The first run only records the baseline: adopting there would classify
+    // every startup registration as new.
+    runPlugin({ visible: [], promptSection: false, statusTool: false })
+
+    const harness = runPlugin({ visible: ['read'], promptSection: true, statusTool: true })
     const agent = harness.makeAgent('n1', ['read', 'subagent'])
     harness.emit('agent/created', { agent })
-
-    const before = harness.catalog({ agent, scope: agent })
-    assert.ok(!/freshly_installed/.test(before), 'the tool does not exist yet')
+    assert.ok(!/freshly_installed/.test(harness.catalog({ agent, scope: agent })), 'the tool does not exist yet')
 
     // A plugin install registers global tools; DSH then recomposes the agents
     // and emits `tools/change`, which the plugin re-applies from.
     harness.ctx.tools.register(definition('freshly_installed'))
     harness.emit('tools/change', {})
-    await new Promise(resolve => setTimeout(resolve, 0))
+    await settle()
 
     const names = harness.ctx.tools.definitions(agent).map(entry => entry.name)
     assert.ok(names.includes('freshly_installed'), 'a brand-new tool is not hidden')
@@ -383,8 +393,55 @@ test('a plugin installed while running puts its tools straight into the resident
     // It is resident, so it is never announced as deferred.
     assert.ok(!/freshly_installed/.test(harness.catalog({ agent, scope: agent })))
 
-    assert.ok(existsSync(sandbox.adopted), 'the adoption is recorded for the next restart')
-    assert.deepEqual(JSON.parse(readFileSync(sandbox.adopted, 'utf8')).adopted, ['freshly_installed'])
+    assert.ok(existsSync(sandbox.registry), 'the adoption is recorded for the next restart')
+    assert.deepEqual(JSON.parse(readFileSync(sandbox.registry, 'utf8')).adopted, ['freshly_installed'])
+  } finally {
+    sandbox.restore()
+  }
+})
+
+test('a startup registration an earlier run already saw is not adopted', async () => {
+  const sandbox = censusSandbox()
+  try {
+    // Run one: an MCP-style server registers its tool shortly after load.
+    const first = runPlugin({ visible: [], promptSection: false, statusTool: false })
+    first.ctx.tools.register(definition('mcp_server_tool'))
+    first.emit('tools/change', {})
+    await settle()
+    assert.deepEqual(JSON.parse(readFileSync(sandbox.registry, 'utf8')).adopted, [], 'the first run adopts nothing')
+
+    // Run two (restart): the same server connects again. That is not an install.
+    const second = runPlugin({ visible: [], promptSection: false, statusTool: true })
+    const agent = second.makeAgent('m1', ['read', 'mcp_server_tool'])
+    second.emit('agent/created', { agent })
+    second.ctx.tools.register(definition('mcp_server_tool'))
+    second.emit('tools/change', {})
+    await settle()
+
+    const status = await second.registered.get('toolbox_status').execute({}, { agent })
+    assert.deepEqual(status.census.newTools, [], 'nothing was adopted')
+    const names = second.ctx.tools.definitions(agent).map(entry => entry.name)
+    assert.ok(!names.includes('mcp_server_tool'), 'a re-registration is not an install')
+    assert.deepEqual(JSON.parse(readFileSync(sandbox.registry, 'utf8')).adopted, [])
+  } finally {
+    sandbox.restore()
+  }
+})
+
+test('a run without a registry record only records the baseline', async () => {
+  const sandbox = censusSandbox()
+  try {
+    const harness = runPlugin({ visible: [], promptSection: false, statusTool: true })
+    const agent = harness.makeAgent('b1', ['read', 'installed_later'])
+    harness.emit('agent/created', { agent })
+    harness.ctx.tools.register(definition('installed_later'))
+    harness.emit('tools/change', {})
+    await settle()
+
+    const status = await harness.registered.get('toolbox_status').execute({}, { agent })
+    assert.deepEqual(status.census.newTools, [], 'the first run only learns the baseline')
+    assert.ok(existsSync(sandbox.registry), 'but it does write the baseline')
+    assert.deepEqual(JSON.parse(readFileSync(sandbox.registry, 'utf8')).known.length > 0, true)
   } finally {
     sandbox.restore()
   }
@@ -393,19 +450,19 @@ test('a plugin installed while running puts its tools straight into the resident
 test('newTools: deferred restores the hide-first behaviour', async () => {
   const sandbox = censusSandbox()
   try {
-    const harness = createHarness()
-    apply(harness.ctx, { visible: ['read'], promptSection: true, statusTool: true, newTools: 'deferred' })
+    runPlugin({ visible: [], promptSection: false, statusTool: false })
+    const harness = runPlugin({ visible: ['read'], promptSection: true, statusTool: true, newTools: 'deferred' })
     const agent = harness.makeAgent('n2', ['read', 'subagent'])
     harness.emit('agent/created', { agent })
 
     harness.ctx.tools.register(definition('freshly_installed'))
     harness.emit('tools/change', {})
-    await new Promise(resolve => setTimeout(resolve, 0))
+    await settle()
 
     const names = harness.ctx.tools.definitions(agent).map(entry => entry.name)
     assert.ok(!names.includes('freshly_installed'), 'hidden as before')
     assert.match(harness.catalog({ agent, scope: agent }), /freshly_installed/, 'and announced in the catalog')
-    assert.equal(existsSync(sandbox.adopted), false, 'nothing is recorded')
+    assert.deepEqual(JSON.parse(readFileSync(sandbox.registry, 'utf8')).adopted, [], 'nothing is adopted')
 
     // Still reachable the old way.
     const loaded = await harness.registered.get('toolbox_load').execute({ names: ['freshly_installed'] }, { agent })
@@ -418,13 +475,13 @@ test('newTools: deferred restores the hide-first behaviour', async () => {
 test('only global registrations count as new; a preset\u2019s own tools stay deferred', async () => {
   const sandbox = censusSandbox()
   try {
-    const harness = createHarness()
-    apply(harness.ctx, { visible: [], promptSection: false, statusTool: true })
+    runPlugin({ visible: [], promptSection: false, statusTool: false })
+    const harness = runPlugin({ visible: [], promptSection: false, statusTool: true })
     // `scoped_only` exists solely in the agent's own scope, like read/write/pwsh.
     const agent = harness.makeAgent('n3', ['read', 'scoped_only'])
     harness.emit('agent/created', { agent })
     harness.emit('tools/change', {})
-    await new Promise(resolve => setTimeout(resolve, 0))
+    await settle()
 
     const status = await harness.registered.get('toolbox_status').execute({}, { agent })
     assert.deepEqual(status.census.newTools, [], 'a preset tool is not a newly installed plugin')
@@ -438,25 +495,25 @@ test('only global registrations count as new; a preset\u2019s own tools stay def
 test('an adopted tool survives a restart', async () => {
   const sandbox = censusSandbox()
   try {
-    // First instance: the plugin appears while DSH is running.
-    const first = createHarness()
-    apply(first.ctx, { visible: [], promptSection: false, statusTool: true })
-    first.ctx.tools.register(definition('freshly_installed'))
-    first.emit('tools/change', {})
-    await new Promise(resolve => setTimeout(resolve, 0))
-    assert.ok(existsSync(sandbox.adopted))
-
-    // Second instance after a restart: the tool is now pre-existing, so the
-    // baseline check cannot detect it — the record has to carry it.
-    const second = createHarness()
+    // Run one: baseline. Run two: the plugin appears while DSH is running.
+    runPlugin({ visible: [], promptSection: false, statusTool: false })
+    const second = runPlugin({ visible: [], promptSection: false, statusTool: true })
     second.ctx.tools.register(definition('freshly_installed'))
-    apply(second.ctx, { visible: [], promptSection: false, statusTool: true })
-    const agent = second.makeAgent('n5', ['read', 'freshly_installed'])
-    second.emit('agent/created', { agent })
+    second.emit('tools/change', {})
+    await settle()
+    assert.deepEqual(JSON.parse(readFileSync(sandbox.registry, 'utf8')).adopted, ['freshly_installed'])
 
-    const names = second.ctx.tools.definitions(agent).map(entry => entry.name)
-    assert.ok(names.includes('freshly_installed'), 'restored from adopted.json')
-    const status = await second.registered.get('toolbox_status').execute({}, { agent })
+    // Run three after a restart: the tool is now pre-existing, so the baseline
+    // check cannot detect it — the record has to carry it.
+    const third = createHarness()
+    third.ctx.tools.register(definition('freshly_installed'))
+    apply(third.ctx, { visible: [], promptSection: false, statusTool: true })
+    const agent = third.makeAgent('n5', ['read', 'freshly_installed'])
+    third.emit('agent/created', { agent })
+
+    const names = third.ctx.tools.definitions(agent).map(entry => entry.name)
+    assert.ok(names.includes('freshly_installed'), 'restored from the registry record')
+    const status = await third.registered.get('toolbox_status').execute({}, { agent })
     assert.deepEqual(status.census.newTools, ['freshly_installed'])
   } finally {
     sandbox.restore()
@@ -466,13 +523,14 @@ test('an adopted tool survives a restart', async () => {
 test('a census measurement takes an adopted tool back under its rule', async () => {
   const sandbox = censusSandbox()
   try {
+    runPlugin({ visible: [], promptSection: false, statusTool: false })
     // Five calls in ten days: measured, and far too rare to stay resident.
     const service = sessionQuery([{ id: 's1', events: callEvents('freshly_installed', 5, 10) }])
     const harness = createHarness({ sessionQuery: service })
     apply(harness.ctx, { visible: [], promptSection: false, statusTool: true, census: { intervalDays: 0 } })
     harness.ctx.tools.register(definition('freshly_installed'))
     harness.emit('tools/change', {})
-    await new Promise(resolve => setTimeout(resolve, 0))
+    await settle()
 
     const agent = harness.makeAgent('n6', ['read', 'freshly_installed'])
     harness.emit('agent/created', { agent })
@@ -484,7 +542,7 @@ test('a census measurement takes an adopted tool back under its rule', async () 
 
     const names = harness.ctx.tools.definitions(agent).map(entry => entry.name)
     assert.ok(!names.includes('freshly_installed'), 'measured as rare, so deferred')
-    assert.deepEqual(JSON.parse(readFileSync(sandbox.adopted, 'utf8')).adopted, [])
+    assert.deepEqual(JSON.parse(readFileSync(sandbox.registry, 'utf8')).adopted, [])
   } finally {
     sandbox.restore()
   }
@@ -546,7 +604,7 @@ function censusSandbox() {
   return {
     home,
     record: join(home, 'lazy-tools', 'census.json'),
-    adopted: join(home, 'lazy-tools', 'adopted.json'),
+    registry: join(home, 'lazy-tools', 'registry.json'),
     write(value) {
       mkdirSync(join(home, 'lazy-tools'), { recursive: true })
       writeFileSync(this.record, JSON.stringify(value), 'utf8')

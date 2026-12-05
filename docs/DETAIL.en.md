@@ -90,12 +90,18 @@ load step before the first use. Hence `newTools: "resident"` (the default):
 - a **global** tool registered while DSH is running is recognised as new inside the `tools/change` handler and joins the
   resident layer immediately for live sessions (`globalDefinitions()` is read before the deny lists are rebuilt —
   otherwise this very pass would hide it again);
-- the adopted set is written to `$DSH_HOME/lazy-tools/adopted.json` and restored on load. Without that, a restart would
-  make those tools pre-existing, nothing would adopt them again, and they would silently fall back to deferred;
+- "new" means **never seen in any earlier run**, not "appeared after load". 0.1.7 used the latter and adopted a whole
+  startup's MCP-server and CUA-driver registrations (93 names here), so the resident layer covered the entire surface,
+  `restricted` read `false`, and the plugin effectively switched itself off. 0.1.8 is the fix;
+- telling those apart needs a memory of the past, so the record holds two sets — `known` (global names seen in earlier
+  runs) and `adopted` (still-resident adoptions) — in `$DSH_HOME/lazy-tools/registry.json`;
+- **the first run only records the baseline** (nothing is adopted that run); "new" becomes meaningful from the second run;
+- an adopted set larger than 32 is ignored with a warning: installing a plugin does not add dozens of tools at once, so a
+  list that large can only be that startup mistake again;
+- only the global registry counts: tools a preset registers in its own scope (`read`/`write`/`pwsh`) appear for the first
+  time in every new session, and treating those as "new" would break the census on every conversation;
 - once a census actually **measures** the name (it was called inside the window), the name leaves the adopted set and the
   census rule takes over; names the installation no longer registers are pruned too;
-- only the global registry counts: tools a preset registers in its own scope (`read`/`write`/`pwsh`) appear for the
-  first time in every new session, and treating those as "new" would break the census on every conversation;
 - `newTools: "deferred"` restores the old hide-first behaviour.
 
 ## Configuration (the `lazy-tools` row in `cordis.patch.yml`)

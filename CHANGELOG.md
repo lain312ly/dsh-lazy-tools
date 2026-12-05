@@ -4,6 +4,33 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.8] — 2026-12-05
+
+### Fixed
+
+- **the 0.1.7 adoption rule switched the plugin off.** It treated every global
+  tool name that appeared after load as "a plugin you just installed", but MCP
+  servers and the CUA driver register their tools *asynchronously, shortly after
+  the host comes up*. On this machine one restart adopted 93 names (56 CUA
+  tools, 18 Windows-MCP tools, and the rest), the resident layer covered the
+  whole surface, the deny list came out empty and `toolbox_status` reported
+  `restricted: false` — the plugin hid nothing at all. Found by the weekly check
+  on 2026-12-05.
+
+### Changed
+
+- adoption now compares against what earlier runs saw: the record holds
+  `known` (global names seen before) and `adopted` (still resident), and only a
+  name that appears for the first time *and* was never seen in an earlier run is
+  adopted. A server reconnecting on startup is remembered, not adopted.
+- the first run only records the baseline — adopting there would classify every
+  startup registration as new — so a fresh install starts protecting the moment
+  it loads.
+- an adopted set larger than 32 names is ignored with a warning, so this failure
+  mode cannot silently disable the plugin again.
+- the record moved from `adopted.json` to `registry.json` (it carries both sets);
+  an existing `adopted.json` is simply ignored and can be deleted.
+
 ## [0.1.7] — 2026-11-30
 
 ### Changed

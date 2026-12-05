@@ -309,5 +309,38 @@ Not verified: a plugin whose tools register *before* this plugin's first load (t
 they stay deferred until measured); and a session that is already mid-turn when the install happens — the
 `tools/change` handler is the same path the preset-switch evidence covers.
 
+## 0.1.8 — the 0.1.7 adoption rule switched the plugin off (2026-12-05)
+
+Found by the weekly check, in the field, with the plugin already released.
+
+The first `toolbox_status` of the week reported `restricted: false`, `agentToolCount: 52` equal to `composedToolCount: 52`,
+`awaitingCount: 0`, `residentCount: 102`, and `census.newTools` listing **93** names — 56 `cua_driver_native__*`, 18
+`mcp__windows__*`, plus `team_task_*`, `schedule_*`, `sidebar_open`, `working_directory`, `fl_bash`, `create_skill`, …
+The deny list was empty because everything had been adopted, so no restriction was applied at all: the plugin was open
+loop. The independent child `weekly-smoke` saw the same thing from its side (`residentCount: 102`, `newTools: 102`) and
+noted that `toolbox_load(["list_subagent_models"])` answered `alreadyAvailable` because that tool had been adopted too.
+
+Cause: 0.1.7 adopted any *global* tool whose name the plugin had not observed **since this instance loaded**. Startup is
+not an install, and this host registers a lot of tools late — MCP servers and the CUA driver connect a moment after the
+host comes up. Because lazy-tools loads early, every one of those registrations looked like a plugin install.
+
+Fix: the record now carries the global tool names seen in earlier runs (`known`) next to the adopted set, and adoption
+requires a name that appears *and* was never seen before. The first run only records the baseline (adopting there would
+do the same thing on a fresh install), and an adopted set above 32 names is refused with a warning.
+
+| Check | Observation |
+| --- | --- |
+| the failure reproduces in a test | new test: an MCP-style tool that registers after load in run 1, then registers again after load in run 2, must not be adopted — it fails without the gate (`26/28`) and passes with it |
+| the first run never adopts | new test: with no registry record, a tool appearing after load stays deferred, and the baseline is still written (`known` non-empty) |
+| adoption still works | existing tests: a never-seen tool is callable immediately, persisted, and handed back to the census once measured |
+| the guard | `ADOPTED_LIMIT = 32`; a larger adopted list is ignored with a warning instead of disabling the plugin |
+| mutation check | removing `previousKnown.has` / `recordLoaded` from the gate fails exactly the two new tests (`26/28`), restoring it returns `28/28` |
+| unit gate | `npm test` **28/28**, `npm run check` pass under Node 24.19.0 |
+
+Not verified: the state was repaired by deleting the bad `adopted.json` and reloading (the live instance then reported
+`restricted: true` with the census layer again); no attempt was made to keep the corrupted record readable, because the
+new code reads `registry.json` and ignores the old file.
+
+
 
 

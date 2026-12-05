@@ -42,8 +42,16 @@ const RUN_CODE = 'run_code'
 /** Where the census keeps its result: `<DSH_HOME>/lazy-tools/census.json`. */
 const CENSUS_RECORD = join('lazy-tools', 'census.json')
 
-/** Where tools adopted on registration are remembered: `<DSH_HOME>/lazy-tools/adopted.json`. */
-const ADOPTED_RECORD = join('lazy-tools', 'adopted.json')
+/** Where tools adopted on registration are remembered: `<DSH_HOME>/lazy-tools/registry.json`. */
+const REGISTRY_RECORD = join('lazy-tools', 'registry.json')
+
+/** Refuse an adopted list larger than this; a plugin install adds a handful.
+ *
+ * The guard exists because an over-eager adoption is catastrophic in the other
+ * direction: 0.1.7 adopted a whole startup's MCP/CUA registrations (90+) and the
+ * resident layer then covered the entire surface, so nothing was hidden at all.
+ */
+const ADOPTED_LIMIT = 32
 
 /** Upper bound on one `setTimeout`, so a long interval survives clock changes.
  *
@@ -192,16 +200,24 @@ export function apply(ctx, rawConfig) {
   const agents = new Map()
   /** Every tool definition this plugin has observed, from the global or an agent view. */
   const universe = new Map()
-  /** Global tools that appeared after this instance started watching.
+  /** Global tools that were adopted on registration and not yet measured.
    *
-   * A plugin installed while DSH runs registers its tools now, so they carry no
-   * history: the census cannot have measured them and hiding them would only
-   * cost a load step before the first use. They stay resident until a census
-   * measures them, and survive restarts through `adopted.json`.
+   * A plugin installed while DSH runs registers tools that carry no history: the
+   * census cannot have measured them and hiding them would only cost a load step
+   * before the first use. They stay resident until a census measures them, and
+   * survive restarts through the registry record.
    */
   const adopted = new Set()
+  /** Global tool names this plugin knew at the end of earlier runs. */
+  const previousKnown = new Set()
+  /** Global tool names seen in this run so far. */
+  const knownNow = new Set()
+  /** Whether the registry record existed at load; without one nothing is adopted. */
+  let recordLoaded = false
   /** Set once the pre-existing registry has been recorded; only later additions count. */
   let baselined = false
+  /** Whether `knownNow` or `adopted` changed and the record needs rewriting. */
+  let registryDirty = false
   /** Last census result this instance adopted, or `undefined` before the first run. */
   let census = undefined
   /** When the current census was taken (ms), restored from the record on load. */
@@ -251,20 +267,27 @@ export function apply(ctx, rawConfig) {
 
   /** Take one newly registered global tool into the resident layer.
    *
-   * Only the global registry is watched: tools a preset registers in its own
-   * scope are not "a plugin you just installed", and adopting them would defeat
-   * the census on every new session.
+   * Only a name this installation has *never* shown before counts. Startup is
+   * not an install: MCP servers and the CUA driver register their tools a moment
+   * after the host comes up, so a plugin that loads early would otherwise adopt
+   * dozens of them and hide nothing at all — that is exactly what happened in
+   * 0.1.7. Remembering the names seen in earlier runs separates "you installed
+   * something" from "the same servers connected again".
    *
-   * @param toolName - the tool that just appeared.
+   * A run without a registry record only establishes the baseline: adopting on
+   * the first run would classify every startup registration as new.
+   *
+   * @param toolName - the global tool that just appeared.
    */
-  function adopt(toolName) {
+  function considerAdoption(toolName) {
     if (config.newTools !== 'resident') return
     if (toolName === RUN_CODE || TOOLBOX.includes(toolName)) return
+    if (!recordLoaded || previousKnown.has(toolName)) return
     if (adopted.has(toolName)) return
     adopted.add(toolName)
+    registryDirty = true
     invalidateResident()
-    saveAdopted()
-    warn(`"${toolName}" appeared after load, so it joined the resident layer`)
+    warn(`"${toolName}" was never seen in an earlier run, so it joined the resident layer`)
   }
 
   /**
@@ -275,10 +298,15 @@ export function apply(ctx, rawConfig) {
   const absorb = (definitions, global = false) => {
     const snapshot = new Map()
     for (const definition of definitions) {
-      if (global && baselined && !universe.has(definition.name)) adopt(definition.name)
+      if (global && !knownNow.has(definition.name)) {
+        knownNow.add(definition.name)
+        registryDirty = true
+        if (baselined) considerAdoption(definition.name)
+      }
       snapshot.set(definition.name, definition)
       universe.set(definition.name, definition)
     }
+    if (registryDirty) flushRegistry()
     return snapshot
   }
 
@@ -302,13 +330,17 @@ export function apply(ctx, rawConfig) {
     }
   }
 
-  // Adoption bootstrap: restore what earlier runs adopted, then record the
-  // registry as it stands. Anything we have never seen *after* this line is a
-  // plugin installed while DSH was running, so it joins the resident layer
-  // instead of waiting for a census that cannot know it yet.
-  loadAdoptedRecord()
+  // Adoption bootstrap: restore what earlier runs knew and adopted, then record
+  // the registry as it stands. A global name this installation has never shown
+  // before, arriving after this line, is a plugin installed while DSH ran; a
+  // name that merely re-registers on startup is not.
+  loadRegistryRecord()
   globalDefinitions()
   baselined = true
+  // Always write the baseline, even when the global registry is empty: the
+  // record's existence is what makes "never seen before" meaningful next run.
+  registryDirty = true
+  flushRegistry()
 
   /** Names this plugin would hide for one agent, given its activated set. */
   function denyFor(snapshot, activated) {
@@ -665,44 +697,63 @@ export function apply(ctx, rawConfig) {
   }
 
   /** Absolute path of the adopted-tools record. */
-  function adoptedPath() {
-    return join(dshHome(), ADOPTED_RECORD)
+  function registryPath() {
+    return join(dshHome(), REGISTRY_RECORD)
   }
 
-  /** Restore the tools adopted by earlier runs, so a restart keeps them resident.
+  /** Restore the names seen in earlier runs and the tools they adopted.
    *
-   * Without this a newly installed plugin's tools would survive only until the
-   * next restart: after one they are pre-existing, so nothing would adopt them.
+   * `known` is what makes "new" mean *new*: MCP servers and the CUA driver
+   * register their tools shortly after startup, and without this record every
+   * restart would look like a fresh install of a hundred tools. `adopted` keeps
+   * a genuinely new plugin's tools resident across restarts, until a census
+   * measures them.
    */
-  function loadAdoptedRecord() {
+  function loadRegistryRecord() {
     let text
     try {
-      text = readFileSync(adoptedPath(), 'utf8')
+      text = readFileSync(registryPath(), 'utf8')
     } catch {
       return
     }
+    let record
     try {
-      const record = JSON.parse(text)
-      if (record === null || typeof record !== 'object' || !Array.isArray(record.adopted)) return
-      for (const name of record.adopted) {
-        if (typeof name === 'string' && name.length > 0) adopted.add(name)
-      }
-      invalidateResident()
+      record = JSON.parse(text)
     } catch (error) {
-      warn('could not parse the adopted-tools record', error)
+      warn('could not parse the registry record; this run only rebuilds it', error)
+      return
     }
+    if (record === null || typeof record !== 'object') return
+    recordLoaded = true
+    for (const name of Array.isArray(record.known) ? record.known : []) {
+      if (typeof name === 'string' && name.length > 0) previousKnown.add(name)
+    }
+    const adoptedList = Array.isArray(record.adopted) ? record.adopted.filter(name => typeof name === 'string') : []
+    if (adoptedList.length > ADOPTED_LIMIT) {
+      warn(`ignoring an adopted-tools list of ${adoptedList.length} names (limit ${ADOPTED_LIMIT}); `
+        + 'it can only be a startup registration mistake')
+      return
+    }
+    for (const name of adoptedList) {
+      if (name === RUN_CODE || TOOLBOX.includes(name)) continue
+      adopted.add(name)
+    }
+    invalidateResident()
   }
 
-  /** Persist the adopted set; a failure only costs the next restart the list. */
-  function saveAdopted() {
-    const path = adoptedPath()
+  /** Write the registry record if this run changed it. */
+  function flushRegistry() {
+    if (!registryDirty) return
+    registryDirty = false
+    const path = registryPath()
+    const payload = { version: 2, known: [...knownNow].sort(), adopted: [...adopted].sort() }
     try {
       mkdirSync(dirname(path), { recursive: true })
       const temporary = `${path}.tmp`
-      writeFileSync(temporary, `${JSON.stringify({ version: 1, adopted: [...adopted].sort() }, null, 2)}\n`, 'utf8')
+      writeFileSync(temporary, `${JSON.stringify(payload, null, 2)}\n`, 'utf8')
       renameSync(temporary, path)
     } catch (error) {
-      warn('could not write the adopted-tools record', error)
+      warn('could not write the registry record', error)
     }
   }
 
@@ -969,7 +1020,8 @@ export function apply(ctx, rawConfig) {
       }
       if (adoptedChanged) {
         invalidateResident()
-        saveAdopted()
+        registryDirty = true
+        flushRegistry()
         result.adopted = [...adopted].sort()
       }
       if (config.census.apply) reapplyAll()
@@ -1330,7 +1382,7 @@ export function apply(ctx, rawConfig) {
               record: censusPath(),
               newToolsPolicy: config.newTools,
               newTools: [...adopted].sort(),
-              adoptedRecord: adoptedPath(),
+              adoptedRecord: registryPath(),
             },
           }
         },
