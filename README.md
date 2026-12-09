@@ -81,6 +81,9 @@ github:lain312ly/dsh-lazy-tools#v0.1.8
 全量工具，这些工具会按「已加载」保留（`resumePreserve`，否则模型手里有名字却调不动）。想看到完整的「首请求只剩
 常驻层」，新开一个对话即可。
 
+装好之后想调整「哪些工具常驻」——包括怎么改、怎么让它立刻生效、怎么确认改对了——见
+[「改工具层级：一次改到底的完整流程」](#改工具层级一次改到底的完整流程)。
+
 ## 配置
 
 默认值写在 `cordis.patch.yml` 的 `lazy-tools` 行；在 profile 级 patch 里覆盖同一个 `id` 会整体替换该行的 `config`：
@@ -93,7 +96,7 @@ github:lain312ly/dsh-lazy-tools#v0.1.8
 
 | 键 | 默认 | 说明 |
 | --- | --- | --- |
-| `visible` | `[]` | 追加到常驻层的工具名；不存在的名字会被忽略（普查不会覆盖它） |
+| `visible` | `[]` | 追加到常驻层的工具名；不存在的名字会被忽略（普查不会覆盖它）。详见[「改工具层级」](#改工具层级一次改到底的完整流程) |
 | `promptSection` | `true` | 是否注入「延迟工具目录」提示词段 |
 | `promptOrder` | `3150` | 该段的排序号（在 MCP_SERVERS 与 TOOLS_SDK 之间） |
 | `searchLimit` | `8` | `toolbox_search` 默认返回条数，上限 50 |
@@ -152,6 +155,8 @@ CUA 驱动的工具（本机 90 多个）全当成新插件采纳，常驻层覆
 统计里会混进你已卸载插件留下的工具名（`ops_*`、`compress` 之类），它们本来就不在本预设的工具面里，不会造成影响。
 结果落在 `~/.dsh/lazy-tools/census.json`（DSH_HOME 不在默认位置时跟着 DSH_HOME 走），可以自己看、删了就重算。
 
+> 想知道「我现在到底该改哪个键、改完怎么确认」，直接跳到[「改工具层级：一次改到底的完整流程」](#改工具层级一次改到底的完整流程)——那里有决策表、逐步操作和常见坑。
+
 ## 手动触发 / 手动核对
 
 | 方式 | 用法 |
@@ -183,30 +188,163 @@ python scripts/tool-census.py --json     # 机器可读，便于自己再加工
 算出常驻层 9 项（`pwsh` `edit` `read` `write` `read_image` `todo_write` `grep` `web_fetch` `job_output`）；
 同期 `subagent`（日均 0.8 次、schema 2.3k）、`skill`、`present`、`glob` 进了延迟层。
 
-## 按自己的情况微调常驻层
+## 改工具层级：一次改到底的完整流程
 
-普查是自动的，但**你的口味只有你知道**，所以还可以手动覆盖：
+这一节把「让某个工具常驻 / 让它回到延迟层 / 整层重排」的完整操作写清楚：改哪个文件、写什么、怎么生效、
+怎么验证、改错了怎么退。如果只想记一句话——**永久改动都写在 profile 的 `cordis.patch.yml` 里的 `visible`**。
 
-1. **把每次都要用的写进 `visible`**（普查不会覆盖它）：
+### 0. 先弄清一个工具为什么现在在这一层
 
-   ```yaml
-   - id: lazy-tools
-     config:
-       visible: [present, send_message, web_search]
-   ```
+常驻层是四个来源叠加出来的，看 `toolbox_status.census.source` 能确认当前走的是哪一个：
 
-2. **想让普查更保守/更激进**：`census.minCallsPerDay` 调低会让更多工具常驻；`census.maxSchemaChars`
-   调高会容忍更大的 schema；`census.dominantCallsPerDay` 调低会让「用得很多但 schema 很大」的工具更容易常驻。
+| 来源 | 存在哪里 | 什么时候生效 | 怎么改 |
+| --- | --- | --- | --- |
+| ① 内置默认 `DEFAULT_VISIBLE`（17 项） | 代码里 | **只在还没有任何普查结果时**（`source: default-list`） | 不需要改；它只是首次运行的兜底 |
+| ② 每月普查结果 | `~/.dsh/lazy-tools/census.json` | 普查跑过一次之后（`source: census`） | 改阈值，或手动跑 `toolbox_census` |
+| ③ 你钉住的 `visible` | profile 的 `cordis.patch.yml` | 插件加载时 | **最常用的手动开关，本文主体** |
+| ④ 装插件时采纳的工具 | `~/.dsh/lazy-tools/registry.json` | 插件在运行时注册新工具后 | `newTools` 开关，或等普查测到它 |
 
-3. **新开一个会话核对**：调 `toolbox_status`，看 `visible` 是否包含你加的名字、`census.source` 是 `census`
-   还是 `default-list`。写错的名字会被静默忽略。
+**常驻层 = ② ∪ ③ ∪ ④**（有 ② 时不再看 ①），**其余全部进延迟层**。每次请求发给模型的工具面是：
 
-几条实操建议：
+```
+本会话装配到的工具  −  （不在常驻层 且 本会话没 toolbox_load 过）  =  这一次发给模型的工具
+```
 
-- **新装插件的工具直接进常驻层**（0.1.7 起，`newTools: "resident"` 是默认）：插件在 DSH 运行时注册的新工具
-  没有历史可查，藏起来只会让你多点一步，所以它们当场就可调用，并记在 `~/.dsh/lazy-tools/registry.json` 里——重启也仍是常驻。
-  判定依据是「从没在任何一次运行里见过」：启动期 MCP / CUA 服务重新连线不算装插件（0.1.7 就是在这里把 90 多个工具
-  全采纳了，详见 [VERIFICATION](docs/VERIFICATION.md)）。等普查真的测到它了，就交回普查判定。想恢复「先藏起来」就设 `newTools: "deferred"`；
+`toolbox_load` 是**会话级**的：它只影响当前这个会话（续聊还在，因为从会话日志推导），不写进上面任何一层。
+想让改动对所有会话长期有效，就得改 ③。
+
+### 1. 让某个工具永久常驻（最常见操作）
+
+以 `web_search`、`fl_bash` 为例，四步：
+
+**第 1 步：找到 profile 的补丁文件**
+
+```
+<DSH_HOME>/profiles/<profile>/cordis.patch.yml
+例如  C:\Users\lain\.dsh\profiles\desktop\cordis.patch.yml
+```
+
+**第 2 步：加一条 `lazy-tools` 覆盖块**（如果已经有一条，就改它的 `visible`）
+
+```yaml
+# dsh-lazy-tools: 把常用工具钉进常驻层
+- id: lazy-tools
+  config:
+    promptSection: true
+    searchLimit: 8
+    statusTool: true
+    resumePreserve: true
+    newTools: resident
+    visible: [web_search, fl_bash]      # ← 只改这一行
+    census:
+      enabled: true
+      intervalDays: 30
+      windowDays: 30
+      minCallsPerDay: 3
+      maxSchemaChars: 1500
+      dominantCallsPerDay: 50
+      maxSessions: 200
+      apply: true
+      startDelayMs: 30000
+```
+
+> ⚠️ **这个 patch 方言是「整块替换 `config`」**：如果只写 `visible: [web_search]`，其余键会被重置成插件内置默认
+> （也就是上面这张表里的值）。两者现在恰好相同，但以后版本改了默认值就会对不上——所以**永远重述整块**。
+> 改之前先备份：`Copy-Item cordis.patch.yml cordis.patch.yml.bak`。
+
+**第 3 步：让它生效**
+
+在 GUI 里打开插件管理，把 `dsh-lazy-tools` 停用再启用即可（不用重启 DSH）。这一步的作用是让插件重新读取
+`cordis.patch.yml`——只改文件不重载，运行中的实例还用着旧配置。
+
+如果让 agent 代劳，就是这一对调用（`target` 是 profile 里的行 id）：
+
+```
+plugin_manager({ action: "set_plugin", target: "include:lazy-tools", enabled: false })
+plugin_manager({ action: "set_plugin", target: "include:lazy-tools", enabled: true })
+```
+
+从 GitHub 安装的 bundle 也一样；只有改了 `index.js` 里的**代码**才必须重启 DSH，改**配置**只需重载这一行。
+
+**第 4 步：验证**
+
+```
+toolbox_status()
+```
+
+看三个字段：
+
+- `visible` 里出现你钉的名字（这里是 `web_search`、`fl_bash`）→ 成功；
+- `residentCount` 比之前多了相应的项数（本机示例：9 → 11）；
+- `awaiting`（延迟清单）里不再有它。名字写错时不会报错，只会**静默消失**，所以一定要回来看 `visible`。
+
+想确认「新会话真的带上」而不是只看本会话：开一个新对话再看它的首个 `request/header` 工具数，或在新会话里
+调 `toolbox_status` 看 `visible`。
+
+**改错了怎么退**：把 `visible` 改回原值（或删掉整块），再做一次第 3 步；也可以用备份文件覆盖回去。
+
+**本机实测**（2026-12-09，按上面四步加了 `visible: [web_search, fl_bash]`）：重载后 `visible` 从 9 项变 11 项、
+`residentCount: 11`、`awaiting` 只剩 `team_task_create/get/list/update` 四项，全程没重启 DSH。
+
+### 2. 只在当前会话临时用一下
+
+不用改任何文件：
+
+```
+toolbox_load({ "names": ["web_search"] })
+```
+
+下一步就能调；本次会话后续都可用，**续聊也还在**（从会话日志重放）。但新开一个对话就没有了——
+这正是「临时」和「永久」的区别。反过来，本会话里已经 load 过的工具**收不回来**（`addition-only` 路由会丢弃
+`tool_removal`），想让某个工具在本会话变回延迟，只能开新会话。
+
+### 3. 让某个工具回到延迟层
+
+插件**没有「排除名单」这个配置**（`visible` 只能加、不能减），所以有三条路：
+
+1. **等普查**：它在窗口内的日均掉到 `minCallsPerDay`（默认 3）以下，下一次普查就会把它判回延迟层；
+2. **立刻重判**：`toolbox_census()` 手动跑一次，按当前窗口重新计算并生效（先 `dryRun: true` 看数字）；
+3. **整层收口**：把 `census.apply` 设成 `false`，此时普查只记录不生效，常驻层退回「内置默认 17 项 ∪ `visible`」
+   （外加 ④ 里尚未被普查测到的采纳项）——没被钉的工具全部进延迟层。这是「我只想留自己指定的那批」的做法，
+   代价是每月的统计不再自动起作用。
+
+### 4. 整层重排（改阈值 / 手动重算）
+
+阈值决定普查怎么判，改完不需要重跑代码，下一次普查（或下一次手动 `toolbox_census`）就按新规则来：
+
+| 想要的效果 | 改哪个键 |
+| --- | --- |
+| 更多工具常驻 | 调低 `census.minCallsPerDay`（比如 3 → 1.5）；或调高 `census.maxSchemaChars`（1500 → 3000） |
+| 更少工具常驻、省更多字符 | 调高 `census.minCallsPerDay`；调低 `census.maxSchemaChars` |
+| 「用得很多但 schema 很大」的工具更容易留下 | 调低 `census.dominantCallsPerDay`（50 → 20） |
+| 统计窗口更长/更短 | `census.windowDays`（30 → 60） |
+| 完全关掉自动普查 | `census.intervalDays: 0`（只保留手动） |
+
+顺序建议：**先 `toolbox_census({dryRun: true})` 看按当前阈值会得到什么**，再决定改哪个键，最后正式跑一次确认。
+
+### 5. 常见坑（改完发现「没效果」先看这里）
+
+| 现象 | 原因 |
+| --- | --- |
+| 改了 `visible` 没变化 | 只改了文件，没做第 3 步的重载 |
+| 改完常驻层少了别的工具 | patch 只写了 `visible`，整块 `config` 被替换，`census.*` 回默认 |
+| 写了工具名但没生效 | 名字拼错（静默忽略），或该工具根本不在这个预设的装配面里 |
+| 本会话里工具还在 | 它已经被 `toolbox_load` 激活过，`resumePreserve` + `addition-only` 让它留在本会话；看新会话 |
+| `run_code` 写进 `visible` 没反应 | PTC 传输层，`tools.restrict()` 不能命名它，天然常驻 |
+| 常驻层看起来比 `visible` 多 | 正常：还有普查结果（②）和装插件采纳的工具（④），看 `toolbox_status.census.source` |
+
+### 6. 一页速查
+
+| 我想…… | 改哪里 | 生效方式 |
+| --- | --- | --- |
+| 让某工具永久常驻 | `cordis.patch.yml` 的 `visible` | 停用→启用 `include:lazy-tools` |
+| 让某工具只在本会话可用 | `toolbox_load` | 立即 |
+| 让某工具不再常驻 | 等普查 / `toolbox_census` / `census.apply: false` | 下一次普查或手动 |
+| 整层按新阈值重排 | `census.*` 阈值 | 下一次普查或手动 |
+| 先看看会变成什么样 | `toolbox_census({dryRun: true})` | 只报不改 |
+
+几条经验（避免把好工具藏起来）：
+
 - **延迟层最划算的是「schema 大、频率低」的工具**（`subagent`、`workflow`、`office_*`、`cua_driver_native__*`）——
   它们一年也用不了几次，却每次都在占位置；
 - **不要为了省字符把高频小工具藏起来**：`read`/`grep`/`todo_write` 这种几百字符、一天几十次的，藏了只会多一步加载；
