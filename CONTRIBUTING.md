@@ -66,7 +66,11 @@ git push --force origin vX.Y.Z
    - 系统提示词里的目录是「Deferred tools of your preset」（按 agent 生成），不是安装级清单；
    - `toolbox_status.census` 的 `source`/`lastRunAt`/`nextRunAt` 自洽（常驻层现在由每月普查决定，
      见 `docs/DETAIL.zh.md` 的「常驻层的自动校准」）；
-   - 子会话里没有 `unknown tool` 报错。
+   - `toolbox_status.gated` 只应出现在「带步骤条件的注册」上（`team_task_*`、`remote_*` 等）：**若它在
+     `awaiting` 里也出现，或者 `resident` 里的名字进了 `gated` 且不可用，就是判定错了**——`gated` 由
+     `tools.executable()` 解析不出来得到，别再把它往 deny 表之外挪（0.1.9 第一版那样做直接把限制清空了）；
+   - 子会话里没有 `unknown tool` 报错，**并且真的 load 一个非常驻工具再调用它**（只 load 已经常驻的工具
+     测不到幽灵激活，2026-12-12 的 bug 就是这样漏了两周）。
    日志位置：`~/.dsh/sessions/<workspace-slug>/<session-id>/session.v4.jsonl.zstd`，
    用 `scripts/verify-session-tools.py` 或同样的 zstd 读法取值，别凭记忆断言。
    反引号里的命令都要亲自跑过：`toolbox_census({dryRun: true})` 能看到本机真实分布而不改动任何东西。

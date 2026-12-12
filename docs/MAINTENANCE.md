@@ -1,16 +1,62 @@
 # 维护记录
 
 每周六 08:00 有一个会话任务做插件可用性检测：跑 `npm run check` / `npm test`、用真实会话冒烟、
-把结论写回这里并推到 `main`；发现 bug 就修，小修在当前次版本线上发四段 tag（现在 `v0.1.8.x`），
-大问题发下一个次版本（现在 `v0.1.9`），规则见 [CONTRIBUTING](../CONTRIBUTING.md#版本号规则)。
+把结论写回这里并推到 `main`；发现 bug 就修，小修在当前次版本线上发四段 tag（现在 `v0.1.9.x`），
+大问题发下一个次版本（现在 `v0.1.10`），规则见 [CONTRIBUTING](../CONTRIBUTING.md#版本号规则)。
 
 **新记录加在表格顶部**，详情写在该行对应的分节里。表格只放结论与证据指针，长内容进分节。
 
 | 日期 | DSH / Desktop | 结论 | 发版 | 详情 |
 | --- | --- | --- | --- | --- |
+| 2026-12-12（定时） | 0.2.2-rc.5 / 2.0.24-next（未变） | **发现幽灵激活：带 `when` 条件的工具被当成「可加载」**；已修 | `v0.1.9` | 本节 |
 | 2026-12-05（定时） | 0.2.2-rc.5 / 2.0.24-next（未变） | **0.1.7 回归：新工具采纳吞掉整个工具面，`restricted:false`**；已修 | `v0.1.8` | 本节 |
 | 2026-11-28（定时） | 0.2.2-rc.5 / 2.0.24-next（未变） | 可用，无改动 | 未发版 | 本节 |
 | 2026-11-24（手动，非定时） | 0.2.2-rc.5 / 2.0.24-next | 可用；顺手修掉提示词目录的误报 | `v0.1.5.1` | 本节 |
+
+## 2026-12-12 — 定时周检：抓到「幽灵激活」（带 `when` 条件）并发布 0.1.9
+
+**结论**：可用性有缺口（会报告「已加载」却调不动），已修复并发 `v0.1.9`。
+
+**环境**：`dsh-desktop-next 2.0.24-next`、`@deepseek-ai/dsh 0.2.2-rc.5`、Electron 44.7.0（宿主 Node 24.21.0），与上周一致。
+
+**静态**：`npm run check` 通过；`npm test` 28/28（修复前）。
+
+**症状**：子代理 `weekly-smoke`（cordis 预设）按清单做第 3 步时
+
+- `toolbox_load({names:["team_task_create"]})` → `activated: ["team_task_create"]`，`agentToolCount` 30 → 31；
+- 紧接着调用 `team_task_create` → **`Error: unknown tool "team_task_create"`**，重试仍是同一错误。
+
+**根因**：`@deepseek-ai/dsh-tool-agent-team` 把四个工具注册成 `{ when: ({ agent }) => enabled(agent) }`。
+`tools.definitions()` **无视条件**把它们列出来；而每一步是否放行由 `when` 决定（`tools.executable()` 在没有 step
+放行集时对所有条件注册返回 `undefined`）。本插件把 `definitions()` 当成「能不能调用」的唯一依据，于是把这四个工具
+当成「已装配但被隐藏」，写进 `awaiting` 与提示词目录、拒绝它们的请求又「激活」它们——**登记成功 ≠ 实际注入**。
+
+**修法**（`v0.1.9`）：扫描快照时把 `tools.executable()` 解析不出来的注册记进 `state.gated`。
+
+- 它们**照常被隐藏**（与其他非常驻工具一样），但**不再被推销**：不进 `awaiting`、不进提示词目录、`toolbox_search` 搜不到；
+- `toolbox_load` 把它们归到新字段 `platformGated`，并说明「由它自己的步骤条件决定，要常驻请写进 `visible`」；
+- `toolbox_status` 新增 `gated` 字段直接列出它们。
+
+**过程中自己踩的一个坑（值得记）**：第一版把 `gated` 也**排除出 deny 表**（想「完全不碰」），结果这版预设里有
+**22 个**工具带 `when`（`web_fetch`、`web_search`、`exit_plan_mode`、整族 `remote_*`），全部不再隐藏 →
+`awaiting` 变空、`restricted` 变回 `false`，等于又一次把插件关掉。现场重载后立刻发现，收敛为「照常隐藏、只是不推销」。
+
+**验证**：
+
+| 检查 | 观察 |
+| --- | --- |
+| 回归用例 | 新增 `a platform-gated tool is hidden but never offered as loadable`：断言 deny 里有它、`awaiting` 为空、目录没有、search 搜不到、load 回 `platformGated`；去掉守卫时 `28/29` |
+| 现场复现 | 修后 `toolbox_load(["team_task_create"])` → `activated: []`、`platformGated: ["team_task_create"]`、`loaded: []` |
+| 限制恢复 | `restricted: true`、`agentToolCount: 50`（67 减去 17 个被隐藏的）、`awaitingCount: 0`、`residentCount: 12` |
+| `gated` 内容 | 22 项（`team_task_*` 4 个、`remote_*` 15 个、`web_fetch`、`web_search`、`exit_plan_mode`）——其中 `web_fetch`/`web_search` 是常驻，所以照样可用 |
+| 单元门 | `npm test` 29/29、`npm run check` 通过 |
+| CI | `v0.1.9` tag `95780ff` 的 Actions 绿 |
+
+**为什么潜伏了这么久**：`team_task_*` 一直是 `awaiting` 里唯一的条目，每轮会话的目录都在给模型推销它，但只有
+「真的去 load 一个条件工具」才会炸——前几周的冒烟要么 load 的是普通工具（`list_subagent_models`），要么候选已经常驻。
+
+**未验证**：条件当下为 true 的工具是否会被正确放行——现在插件完全不碰它们，放行只由平台决定；以及其它预设里是否还有
+非 `when` 形式的「声明了但调用会被拒」的工具。
 
 ## 2026-12-05 — 定时周检：抓到 0.1.7 的采纳回归并发布 0.1.8
 
