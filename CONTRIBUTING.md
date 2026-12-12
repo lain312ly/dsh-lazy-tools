@@ -2,11 +2,13 @@
 
 这个仓库主要自用，但下面的流程对任何改它的人都适用。
 
+**第一次接手先读 [docs/HANDOFF.md](docs/HANDOFF.md)**：现状、心智模型、六个已踩过的坑、本机状态、发版与周检流程都在那一页。
+
 ## 本地检查
 
 ```bash
 npm run check     # node --check + 清单/资源自检（package.json、locale、docs、patch、icon）
-npm test          # 内存 harness 行为测试（20 个用例，含 7 个普查用例）
+npm test          # 内存 harness 行为测试（29 个用例，含普查/采纳/gated）
 ```
 
 `npm run verify` 会读取 `~/.dsh/sessions` 里的真实会话日志，断言首个工具表足够小、且出现 `tool_addition`。
