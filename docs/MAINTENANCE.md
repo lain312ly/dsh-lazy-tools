@@ -8,11 +8,43 @@
 
 | 日期 | DSH / Desktop | 结论 | 发版 | 详情 |
 | --- | --- | --- | --- | --- |
+| 2026-12-12（提前执行 12-19 周检） | 0.2.2-rc.5 / 2.0.24-next（未变） | **可用，无改动**；真实会话冒烟 load→调用闭合，`awaiting ∩ gated = ∅` | 未发版 | 本节 |
 | 2026-12-12（手动，接手） | 0.2.2-rc.5 / 2.0.24-next（未变） | **可用，无改动**；HANDOFF §9 接手清单全过 | 未发版 | 本节 |
 | 2026-12-12（定时） | 0.2.2-rc.5 / 2.0.24-next（未变） | **发现幽灵激活：带 `when` 条件的工具被当成「可加载」**；已修 | `v0.1.9` | 本节 |
 | 2026-12-05（定时） | 0.2.2-rc.5 / 2.0.24-next（未变） | **0.1.7 回归：新工具采纳吞掉整个工具面，`restricted:false`**；已修 | `v0.1.8` | 本节 |
 | 2026-11-28（定时） | 0.2.2-rc.5 / 2.0.24-next（未变） | 可用，无改动 | 未发版 | 本节 |
 | 2026-11-24（手动，非定时） | 0.2.2-rc.5 / 2.0.24-next | 可用；顺手修掉提示词目录的误报 | `v0.1.5.1` | 本节 |
+
+## 2026-12-12 — 提前执行 12-19 的周检（真实会话冒烟）
+
+**结论**：可用，无改动。v0.1.9 的「load 后真能调用」在独立会话里闭合，旧版幽灵激活没有复现。
+
+**背景**：周检定时任务已从旧会话 `session-258e897a…` 改投到新会话 `session-f12d6522…`（`schedule_edit` + `schedule_list`
+复核，下一次仍是 2026-12-19 08:00）。接手当天顺手把下周六的周检提前跑了，省得 19 号再从零起。
+
+**环境**：`dsh-desktop-next 2.0.24-next`、`@deepseek-ai/dsh 0.2.2-rc.5`（PATH Node 24.19.0），未变。
+
+**静态**：`npm run check` 通过；`npm test` 29/29（同日本机，TEMP 需指向仓库内目录，见上一节）。
+
+**真实会话冒烟**（子代理 `weekly-smoke`，独立上下文，只读）：
+
+| 检查 | 观察 |
+| --- | --- |
+| 限制生效 | `restricted: true`、`agentToolCount: 16`、`composedToolCount: 64` |
+| 不变量 | `awaiting: 30`、`gated: 21`，逐名比对 **交集为空**；21 项 gated = `exit_plan_mode` + 14 个 `remote_*` + 4 个 `team_task_*` + `web_fetch` + `web_search` |
+| 提示词目录 | 原文开头「Deferred tools of your preset…」= 按 agent 生成，不是安装级清单 |
+| 搜索 | `toolbox_search("working_directory")` → `total: 1`、`loaded: false` |
+| 激活 | `toolbox_load(["working_directory"])` → `activated: ["working_directory"]`、`platformGated: []`、`unavailable: []`、参数表 `{cd?: string}` |
+| **调用**（核心） | `working_directory({})` → `{"cwd":"D:\\AI-lain\\code-learning"}`；调用后 `agentToolCount: 17`、`awaitingCount: 29`、`activated: ["working_directory"]` |
+| `unknown tool` | 全程 0 次 |
+
+选样特意挑了 `working_directory`：非常驻、非 gated、只读。0.1.9 那次事故正是「load 成功、调用报 unknown tool」，
+只 load 已常驻的工具测不到这条路径。
+
+**顺带确认**：`web_fetch` 与 `web_search` 在 gated 名单里同时也在 `visible` 里——这是设计如此（常驻工具即便带 `when`
+条件也照样放行），不是判定错位。
+
+**未验证**：30 天普查跨期仍等 2026-12-27（`nextRunAt` 未受影响）；条件当下为 true 的 gated 工具是否被平台正确放行。
 
 ## 2026-12-12 — 手动：接手交接，按 §9 清单过一遍
 
