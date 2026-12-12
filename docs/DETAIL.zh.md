@@ -48,8 +48,8 @@
 | 工具 | 作用 |
 | --- | --- |
 | `toolbox_search(query, limit?)` | 在当前预设装配、但被隐藏的工具里按分词后的关键词搜索 |
-| `toolbox_load(names[])` | 激活指定工具；返回参数名与必填项。本会话没装配的名字进 `unavailable`，安装里根本不存在的进 `unknown` |
-| `toolbox_status()` | 诊断：provider/model、路由 `toolUpdate`、`composedToolCount`、常驻/已加载/未加载、`dropped`、`census` |
+| `toolbox_load(names[])` | 激活指定工具；返回参数名与必填项。本会话没装配的名字进 `unavailable`，安装里根本不存在的进 `unknown`，带步骤条件的进 `platformGated`（不假装激活） |
+| `toolbox_status()` | 诊断：provider/model、路由 `toolUpdate`、`composedToolCount`、常驻/已加载/未加载、`gated`、`dropped`、`census` |
 | `toolbox_census(dryRun?)` | 立刻普查一次并重算常驻层；`dryRun` 只报不改 |
 
 ## 常驻层的自动校准（每月）
@@ -155,6 +155,11 @@ schema ≤1500 字符」判 `resident`，日均 ≥50 次的工具无论 schema 
   就已经见过全量工具表的老会话不会被「倒扣」回去——想要完整节省，新开一个对话。
 - `tools.restrict()` 只作用于该 agent 继承链上的工具；由 agent 自身 scope 注册的工具无法被命名，插件会自动过滤掉这类名字，
   这是刻意保留的安全边界。
+- **带步骤条件的工具（`when`）不由本插件提供加载**。`tools.definitions()` 会把它们列出来，但每一步是否放行由它们的主人决定
+  （agent-team 的 `team_task_*` 就是这种：`when: ({ agent }) => enabled(agent)`；`web_fetch`、`remote_*`、`exit_plan_mode`
+  等也带条件）。本插件照常把它们当「非常驻」隐藏，但**不推销**：不进 `awaiting`、不进提示词目录、不被 `toolbox_search` 搜到，
+  `toolbox_load` 会把它们归到 `platformGated` 而不是假装激活（0.1.8 及以前正是这样骗过了模型，下一次调用被平台拒绝为
+  `unknown tool`）。想让它始终可用，就写进 `visible` 钉住。
 - `addition-only` 路由会丢弃 `tool_removal`，所以已加载的工具**在本会话内**无法再收回（没有会话内 unload）：它只在本次对话里保持常驻。
   这与「卸载插件」无关——插件随时可以禁用或移除，见下方「卸载插件」。
 - 与其它同样使用 `tools.restrict` 的插件叠加时，限制取交集，可能「过度隐藏」。出现异常时禁用本插件即可恢复。

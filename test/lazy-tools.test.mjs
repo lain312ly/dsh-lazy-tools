@@ -93,12 +93,16 @@ function createHarness({ liveAgents, sessionQuery } = {}) {
       id,
       composed: [...composed],
       denied: new Set(),
+      gated: new Set(),
       session: { toolHistory: () => ({ tools: [], updates: [] }) },
       model: { current: () => ({ provider: 'deepseek-account', model: 'deepseek-flash' }) },
     }
     agent.ctx = {
       tools: {
         definitions: () => ctx.tools.definitions(agent),
+        // A registration with a step-time `when` reads as non-executable
+        // without a step's admitted set, exactly like DSH's own service.
+        executable: name => (agent.gated.has(name) ? undefined : definition(name)),
         restrict({ deny }) {
           const added = deny.filter(name => !agent.denied.has(name))
           for (const name of added) agent.denied.add(name)
@@ -365,6 +369,34 @@ function runPlugin(options) {
 }
 
 const settle = () => new Promise(resolve => setTimeout(resolve, 0))
+
+test('a platform-gated tool is hidden but never offered as loadable', async () => {
+  const harness = createHarness()
+  apply(harness.ctx, { visible: ['read'], promptSection: true, statusTool: true })
+  const agent = harness.makeAgent('g1', ['read', 'team_task_create'])
+  // Registered with a step-time `when` condition, like the agent-team tools.
+  agent.gated.add('team_task_create')
+  harness.emit('agent/created', { agent })
+  await new Promise(resolve => setTimeout(resolve, 0))
+
+  const names = harness.ctx.tools.definitions(agent).map(entry => entry.name)
+  assert.ok(!names.includes('team_task_create'), 'hidden like any other non-resident tool')
+  assert.ok(agent.denied.has('team_task_create'), 'it is in the deny list, so hiding is real')
+
+  const status = await harness.registered.get('toolbox_status').execute({}, { agent })
+  assert.deepEqual(status.awaiting, [], 'not advertised as deferrable')
+  assert.deepEqual(status.gated, ['team_task_create'])
+  assert.ok(!/team_task_create/.test(harness.catalog({ agent, scope: agent })), 'not in the prompt catalog')
+
+  const found = await harness.registered.get('toolbox_search').execute({ query: 'team task' }, { agent })
+  assert.ok(!found.results.some(entry => entry.name === 'team_task_create'), 'not offered by search')
+
+  const result = await harness.registered.get('toolbox_load').execute({ names: ['team_task_create'] }, { agent })
+  assert.deepEqual(result.activated, [], 'no phantom activation')
+  assert.deepEqual(result.platformGated, ['team_task_create'])
+  const after = await harness.registered.get('toolbox_status').execute({}, { agent })
+  assert.ok(!after.activated.includes('team_task_create'))
+})
 
 test('a plugin installed while running puts its tools straight into the resident layer', async () => {
   const sandbox = censusSandbox()

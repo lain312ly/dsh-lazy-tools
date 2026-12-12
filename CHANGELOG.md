@@ -4,6 +4,32 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.9] — 2026-12-12
+
+### Fixed
+
+- **`toolbox_load` could report a tool as activated that the platform then
+  refused with `unknown tool`.** Found by the weekly smoke: loading
+  `team_task_create` returned `activated: ["team_task_create"]` and grew
+  `agentToolCount`, but the very next call failed with
+  `Error: unknown tool "team_task_create"`.
+
+  Cause: `ctx.tools.definitions()` lists a registration regardless of its
+  step-time `when` condition, while the step admits it only when the owner's
+  predicate passes (`tools.executable()` returns undefined for every conditional
+  registration without a step's admitted set). The agent-team tools are exactly
+  that kind: `{ when: ({ agent }) => enabled(agent) }`. This plugin treated them
+  as "composed but hidden", so it advertised them in the prompt catalog, denied
+  them, and "activated" them on request.
+
+  Fix: tools whose registration carries a `when` condition are now recognised
+  (`state.gated`). They stay hidden like any other non-resident tool, but the
+  plugin no longer advertises them: not in `awaiting`, not in the prompt catalog,
+  not in `toolbox_search`, and `toolbox_load` answers them through a new
+  `platformGated` field with a note that their owner decides. `toolbox_status`
+  reports the set as `gated`. A conditional tool you always want can still be
+  pinned with `visible`.
+
 ## [0.1.8] — 2026-12-05
 
 ### Fixed

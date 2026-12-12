@@ -342,13 +342,20 @@ export function apply(ctx, rawConfig) {
   registryDirty = true
   flushRegistry()
 
-  /** Names this plugin would hide for one agent, given its activated set. */
-  function denyFor(snapshot, activated) {
+  /** Names this plugin would hide for one agent, given its activated set.
+   *
+   * Platform-gated tools are hidden like any other non-resident tool: their
+   * owner may admit them on some steps, but this plugin cannot predict that, so
+   * the honest default is the same as everywhere else — hide, and let `visible`
+   * pin the ones you always want. What it must not do is *advertise* them as
+   * loadable; that is handled by `manageable()` at the offer sites.
+   */
+  function denyFor(state) {
     const resident = residentSet()
     const deny = []
-    for (const name of snapshot.keys()) {
+    for (const name of state.snapshot.keys()) {
       if (name === RUN_CODE || resident.has(name) || TOOLBOX.includes(name)) continue
-      if (activated.has(name)) continue
+      if (state.activated.has(name)) continue
       deny.push(name)
     }
     return deny
@@ -376,6 +383,41 @@ export function apply(ctx, rawConfig) {
     }
   }
 
+  /** Names whose registration carries a step-time `when` condition.
+   *
+   * `tools.definitions()` lists those regardless of the condition, but the step
+   * admits them only when the owner's predicate passes, and `tools.executable()`
+   * without a step set returns undefined for every conditional registration.
+   * Such tools are gated by the platform, not deferred by us: denying or
+   * advertising them is how 0.1.8 produced a phantom activation
+   * (`toolbox_load(["team_task_create"])` reported success, then the call failed
+   * with `unknown tool`).
+   *
+   * The caller must have lifted this plugin's restriction already.
+   *
+   * @param agent - the agent whose view is read.
+   * @param snapshot - its composed definitions.
+   * @returns the gated names, empty when the installation cannot tell.
+   */
+  function gatedNamesOf(agent, snapshot) {
+    const gated = new Set()
+    if (typeof agent.ctx.tools.executable !== 'function') return gated
+    for (const name of snapshot.keys()) {
+      try {
+        if (agent.ctx.tools.executable(name, agent) === undefined) gated.add(name)
+      } catch {
+        // An unreadable registration is not evidence of a condition.
+      }
+    }
+    return gated
+  }
+
+  /** Regardless of layer, whether this plugin may hide or offer one tool. */
+  function manageable(state, toolName) {
+    if (state === undefined) return true
+    return !state.gated.has(toolName)
+  }
+
   /** Lift the previous restriction and read this agent's own composed tool set.
    *
    * The read must happen with the restriction lifted, otherwise the plugin would
@@ -394,6 +436,7 @@ export function apply(ctx, rawConfig) {
     state.dispose = undefined
     const snapshot = snapshotFor(state.agent)
     state.snapshot = snapshot
+    state.gated = gatedNamesOf(state.agent, snapshot)
     state.dropped = new Set()
     for (const name of [...state.activated]) {
       if (snapshot.has(name)) continue
@@ -405,7 +448,7 @@ export function apply(ctx, rawConfig) {
 
   /** Re-apply the restriction from the current snapshot and activation set. */
   function settleRestriction(state) {
-    state.dispose = restrictAgent(state, denyFor(state.snapshot, state.activated))
+    state.dispose = restrictAgent(state, denyFor(state))
   }
 
   /** Whether two compositions hold exactly the same tool names. */
@@ -452,6 +495,7 @@ export function apply(ctx, rawConfig) {
       agent,
       activated: new Set(),
       snapshot: new Map(),
+      gated: new Set(),
       dispose: undefined,
       dropped: new Set(),
       catalog: undefined,
@@ -518,7 +562,12 @@ export function apply(ctx, rawConfig) {
     return universe
   }
 
-  /** Universe entries this plugin hides from at least one agent. */
+  /** Universe entries this plugin hides from at least one agent.
+   *
+   * Platform-gated tools are excluded: `definitions()` lists them, but the step
+   * admits them only when their own `when` predicate passes, so advertising
+   * them here would promise a load that cannot be kept.
+   */
   function awaitingNames(agent) {
     const state = activatedOf(agent)
     const pool = poolFor(agent)
@@ -527,6 +576,7 @@ export function apply(ctx, rawConfig) {
     for (const name of pool.keys()) {
       if (name === RUN_CODE || resident.has(name) || TOOLBOX.includes(name)) continue
       if (state !== undefined && state.activated.has(name)) continue
+      if (!manageable(state, name)) continue
       names.push(name)
     }
     return names.sort()
@@ -1120,6 +1170,7 @@ export function apply(ctx, rawConfig) {
           if (toolName === RUN_CODE || resident.has(toolName) || TOOLBOX.includes(toolName)) continue
           if (view.has(toolName)) continue
           if (state !== undefined && state.activated.has(toolName)) continue
+          if (!manageable(state, toolName)) continue
           const description = typeof definition.description === 'string' ? definition.description : ''
           const haystack = `${toolName} ${description}`.toLowerCase()
           const nameLower = toolName.toLowerCase()
@@ -1195,10 +1246,19 @@ export function apply(ctx, rawConfig) {
         const activated = []
         const alreadyAvailable = []
         const unavailable = []
+        const platformGated = []
         const unknown = []
         for (const toolName of requested) {
           if (TOOLBOX.includes(toolName) || visibleNow.has(toolName)) {
             alreadyAvailable.push(toolName)
+            continue
+          }
+          if (!manageable(state, toolName)) {
+            // Registered with a step-time `when` condition: the platform admits
+            // it only while that predicate passes. This plugin keeps it hidden
+            // but must not promise a load it cannot keep — 0.1.8 answered
+            // "activated" here and the next call failed with `unknown tool`.
+            platformGated.push(toolName)
             continue
           }
           if (!snapshot.has(toolName)) {
@@ -1231,12 +1291,15 @@ export function apply(ctx, rawConfig) {
           activated,
           alreadyAvailable,
           unavailable,
+          platformGated,
           unknown,
           dropped: [...state.dropped],
           loaded,
           note: activated.length > 0
             ? 'Activated tools are callable from the next step; their definitions arrive through the tool update channel.'
-            : 'No tool was activated.',
+            : (platformGated.length > 0
+              ? 'This registration carries a step-time condition, so its owner decides whether a step admits it and loading cannot promise anything. It stays hidden: pin it in `visible` to keep it available.'
+              : 'No tool was activated.'),
         }
       },
     })
@@ -1366,6 +1429,10 @@ export function apply(ctx, rawConfig) {
             dropped: state !== undefined ? [...state.dropped] : [],
             awaitingCount: awaiting.length,
             awaiting,
+            // Registered with a step-time `when` condition: their own owner
+            // admits or refuses them per step, so they are neither hidden by
+            // this plugin nor loadable through it.
+            gated: state !== undefined ? [...state.gated].sort() : [],
             census: {
               enabled: config.census.enabled,
               intervalDays: config.census.intervalDays,

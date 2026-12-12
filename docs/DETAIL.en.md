@@ -57,8 +57,8 @@ the session as loaded, so a resumed conversation does not lose half of its surfa
 | Tool | Purpose |
 | --- | --- |
 | `toolbox_search(query, limit?)` | Search the tools this preset composed but the plugin hides, tokenising the query |
-| `toolbox_load(names[])` | Activate tools for the calling agent; returns parameter names and required fields. Names this session never composed land in `unavailable`; names the installation does not know land in `unknown` |
-| `toolbox_status()` | Diagnostics: provider/model, route `toolUpdate`, `composedToolCount`, resident / activated / awaiting / dropped, `census` |
+| `toolbox_load(names[])` | Activate tools for the calling agent; returns parameter names and required fields. Names this session never composed land in `unavailable`; names the installation does not know land in `unknown`; registrations carrying a step-time `when` land in `platformGated` instead of a fake activation |
+| `toolbox_status()` | Diagnostics: provider/model, route `toolUpdate`, `composedToolCount`, resident / activated / awaiting / gated / dropped, `census` |
 | `toolbox_census(dryRun?)` | Measure the same usage now and re-derive the resident layer; `dryRun` reports without changing anything |
 
 ## The resident layer calibrates itself every month
@@ -173,6 +173,13 @@ The script lives at `scripts/tool-census.py` in the repository; in a bundle inst
   conversation for the full saving.
 - `tools.restrict()` only reaches tools on the agent's inheritance chain. Tools an agent registers in its own scope
   cannot be named, so the plugin filters them out — an intentional safety bound.
+- **Tools with a step-time condition (`when`) are never offered as loadable here.** `tools.definitions()` lists them, but
+  whether a step admits one is its owner's decision (the agent-team `team_task_*` tools are exactly that:
+  `when: ({ agent }) => enabled(agent)`; `web_fetch`, the `remote_*` family and `exit_plan_mode` carry conditions too).
+  The plugin still hides them like any other non-resident tool, but it does not advertise them: no `awaiting` entry, no
+  prompt catalog line, no `toolbox_search` hit, and `toolbox_load` answers `platformGated` instead of a fake activation
+  (up to 0.1.8 that fake activation is what the model believed, and the next call was refused as `unknown tool`). Pin one
+  with `visible` if you always want it available.
 - `addition-only` routes discard `tool_removal`, so a loaded tool **cannot be hidden again inside the same session**
   (there is no in-session unload): it simply stays resident for the rest of that conversation. This has nothing to do
   with uninstalling the bundle — disable or remove the `lazy-tools` row at any time, see "Uninstall the bundle" below.

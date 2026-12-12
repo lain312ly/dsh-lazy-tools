@@ -341,6 +341,28 @@ Not verified: the state was repaired by deleting the bad `adopted.json` and relo
 `restricted: true` with the census layer again); no attempt was made to keep the corrupted record readable, because the
 new code reads `registry.json` and ignores the old file.
 
+## 0.1.9 — a conditional registration was offered as loadable (2026-12-12)
+
+Found by the weekly smoke's second step, which finally asked `toolbox_load` for a tool that had never been activated:
+`team_task_create`.
+
+| Check | Observation |
+| --- | --- |
+| the failure | `toolbox_load({names:["team_task_create"]})` → `activated: ["team_task_create"]`, `agentToolCount` grew by one; the next call returned `Error: unknown tool "team_task_create"` (twice, same text) |
+| why | `@deepseek-ai/dsh-tool-agent-team` registers its four tools with `{ when: ({ agent }) => enabled(agent) }`. `tools.definitions()` lists a registration regardless of its condition, while a step admits it only when the predicate passes — `tools.executable()` without a step set returns `undefined` for every conditional registration |
+| the plugin's mistake | it read `definitions()` (conditions ignored), treated those four as "composed but hidden", denied them, listed them in `awaiting` and the prompt catalog, and "activated" them on request |
+| the fix | `gatedNamesOf()` marks every registration `tools.executable()` cannot resolve, and `state.gated` keeps the plugin from *offering* it: no `awaiting` entry, no catalog line, no `toolbox_search` hit, `toolbox_load` answers `platformGated`, `toolbox_status.gated` reports the set. It is still denied/hidden like any other non-resident tool — an earlier draft that also skipped the deny list emptied it (22 of this preset's tools carry `when`: `web_fetch`, `web_search`, `exit_plan_mode`, the whole `remote_*` family) and turned `restricted` back to `false` |
+| regression test | new test `a platform-gated tool is hidden but never offered as loadable`: asserts the deny entry, the empty `awaiting`, the absent catalog line, the absent search hit, and `platformGated` on load; it fails (`28/29`) with the offer-site guard removed |
+| unit gate | `npm test` **29/29**, `npm run check` pass under Node 24.19.0 |
+
+Why it went unnoticed for weeks: `team_task_*` was the only entry in `awaiting`, so it was advertised in every session's
+catalog, but a smoke only breaks when something actually tries to load one of them — the earlier weekly smokes either
+loaded a normal tool (`list_subagent_models`) or found their candidate already resident.
+
+Not verified: whether a conditional tool whose predicate is *currently* true behaves correctly through this path — the
+plugin now never touches those tools, so the platform's own admission is the only authority.
+
+
 
 
 

@@ -11,7 +11,7 @@
 > It never makes a tool unavailable: it only changes when a tool appears in the tool table, and the model can restore
 > any hidden tool in one step.
 >
-> Install: **Plugin Manager → Install bundle → `github:lain312ly/dsh-lazy-tools#v0.1.8`**
+> Install: **Plugin Manager → Install bundle → `github:lain312ly/dsh-lazy-tools#v0.1.9`**
 
 ## 它解决的问题
 
@@ -54,10 +54,10 @@
 **方式一：GUI**（推荐）— 打开插件管理，安装 bundle，填：
 
 ```
-github:lain312ly/dsh-lazy-tools#v0.1.8
+github:lain312ly/dsh-lazy-tools#v0.1.9
 ```
 
-**方式二：让 agent 装** — 对 agent 说「安装 `github:lain312ly/dsh-lazy-tools#v0.1.8` 这个 bundle」，
+**方式二：让 agent 装** — 对 agent 说「安装 `github:lain312ly/dsh-lazy-tools#v0.1.9` 这个 bundle」，
 它会调用 `plugin_manager` 的 `install_bundle`（target 同上）。
 
 **方式三：手动** — 往 `~/.dsh/profiles/<profile>/package.json` 加依赖与 bundle 条目：
@@ -65,7 +65,7 @@ github:lain312ly/dsh-lazy-tools#v0.1.8
 ```json
 {
   "dependencies": {
-    "dsh-lazy-tools": "github:lain312ly/dsh-lazy-tools#v0.1.8"
+    "dsh-lazy-tools": "github:lain312ly/dsh-lazy-tools#v0.1.9"
   },
   "dsh": {
     "profile": {
@@ -331,6 +331,7 @@ toolbox_load({ "names": ["web_search"] })
 | 写了工具名但没生效 | 名字拼错（静默忽略），或该工具根本不在这个预设的装配面里 |
 | 本会话里工具还在 | 它已经被 `toolbox_load` 激活过，`resumePreserve` + `addition-only` 让它留在本会话；看新会话 |
 | `run_code` 写进 `visible` 没反应 | PTC 传输层，`tools.restrict()` 不能命名它，天然常驻 |
+| `toolbox_load` 说激活了，调用却报 `unknown tool` | 0.1.8 及以前的老毛病：该工具带步骤条件（`when`），平台按条件放行，本插件却把它当「可加载」。0.1.9 起这类工具进 `toolbox_status.gated`，`toolbox_load` 回 `platformGated` 而不是假装激活 |
 | 常驻层看起来比 `visible` 多 | 正常：还有普查结果（②）和装插件采纳的工具（④），看 `toolbox_status.census.source` |
 
 ### 6. 一页速查
@@ -357,8 +358,8 @@ toolbox_load({ "names": ["web_search"] })
 | 工具 | 作用 |
 | --- | --- |
 | `toolbox_search(query, limit?)` | 在**当前预设能拿到的**已隐藏工具里按分词后的关键词搜索，返回名称、一句话描述 |
-| `toolbox_load(names[])` | 激活指定工具；返回参数名与必填项，下一步即可调用。本预设没装配的名字会出现在 `unavailable` 里，不会被伪造成"已激活" |
-| `toolbox_status()` | 诊断：provider/model、路由 `toolUpdate` 能力、`composedToolCount`（本会话真实工具面）、`visible`（本步真能调用的常驻工具，`visible ⊆ agentToolCount`）、常驻/已加载/未加载清单、`dropped`（因切预设而失效的激活）、`census`（上次/下次普查时间、样本量、常驻项数、记录文件路径） |
+| `toolbox_load(names[])` | 激活指定工具；返回参数名与必填项，下一步即可调用。本预设没装配的名字会出现在 `unavailable` 里，不会被伪造成"已激活"；带步骤条件的注册（见 `platformGated`）不在本插件管理范围，会单独报出来而不是假装激活 |
+| `toolbox_status()` | 诊断：provider/model、路由 `toolUpdate` 能力、`composedToolCount`（本会话真实工具面）、`visible`（本步真能调用的常驻工具，`visible ⊆ agentToolCount`）、常驻/已加载/未加载清单、`gated`（带 `when` 条件、由平台自己决定可用性的工具，本插件不碰）、`dropped`（因切预设而失效的激活）、`census`（上次/下次普查时间、样本量、常驻项数、记录文件路径） |
 | `toolbox_census(dryRun?)` | 立刻数一遍工具调用并重算常驻层；`dryRun: true` 只报 `resident`/`inForce`/`added`/`removed` 和 top 15，不改任何东西 |
 
 名字已经知道时只需一步：`toolbox_load(["schedule_list"])`。`toolbox_search` 是「只知道意图、不知道名字」时的兜底。
