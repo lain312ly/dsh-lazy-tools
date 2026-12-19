@@ -2,7 +2,7 @@
  * Behavioural tests for dsh-lazy-tools, run with `node --test`.
  *
  * The plugin only touches five surfaces — `ctx.tools.register`,
- * `agent.ctx.tools.definitions(agent)`, `agent.ctx.tools.restrict({deny})`,
+ * `agent.ctx.tools.getAll(agent)`, `agent.ctx.tools.restrict({deny})`,
  * `ctx.on(...)`, and `ctx.systemPrompt.section(...)` — so a small in-memory
  * harness exercises the real code without DSH running.
  *
@@ -39,7 +39,7 @@ function definition(name, description = `${name} tool`) {
   }
 }
 
-function createHarness({ liveAgents, sessionQuery } = {}) {
+function createHarness({ liveAgents, sessionQuery, ptc } = {}) {
   const handlers = new Map()
   const registered = new Map()
   const sections = new Map()
@@ -71,7 +71,8 @@ function createHarness({ liveAgents, sessionQuery } = {}) {
         registered.set(tool.name, tool)
         return () => registered.delete(tool.name)
       },
-      definitions(agent) {
+      // DSH 0.3's visible list for a scope: registrations + the agent's composed tools, minus its restrictions.
+      getAll(agent) {
         if (agent === undefined) return [...registered.values()]
         const names = [...registered.keys(), ...agent.composed]
         const seen = new Set()
@@ -99,7 +100,11 @@ function createHarness({ liveAgents, sessionQuery } = {}) {
     }
     agent.ctx = {
       tools: {
-        definitions: () => ctx.tools.definitions(agent),
+        // DSH 0.3 PTC root: the declared list is only the program entry; the tools programs
+        // call are the root's bindings, reachable through the service's root selector.
+        ...(ptc === true
+          ? { getAll: () => [{ name: 'run_code' }], selectRoot: () => ({ bindings: () => ctx.tools.getAll(agent) }) }
+          : { getAll: () => ctx.tools.getAll(agent) }),
         // A registration with a step-time `when` reads as non-executable
         // without a step's admitted set, exactly like DSH's own service.
         executable: name => (agent.gated.has(name) ? undefined : definition(name)),
@@ -137,12 +142,32 @@ function tool(name) {
   return { ...harness, toolbox }
 }
 
+
+test('a PTC root declares only run_code; the composed set is read from its bindings', async () => {
+  const harness = createHarness({ ptc: true })
+  apply(harness.ctx, { visible: ['read'], promptSection: false, statusTool: true })
+  const agent = harness.makeAgent('ptc1', ['read', 'subagent', 'write'])
+  harness.emit('agent/created', { agent })
+
+  const toolbox = name => harness.registered.get(name)
+  const status = await toolbox('toolbox_status').execute({}, { agent })
+  assert.equal(status.restricted, true)
+  assert.equal(status.composedToolCount, 7, '3 composed + 4 toolbox tools')
+  assert.ok(status.awaiting.includes('subagent'), 'the PTC binding is awaited')
+  assert.ok(harness.ctx.tools.getAll(agent).some(entry => entry.name === 'read'))
+  assert.ok(!harness.ctx.tools.getAll(agent).some(entry => entry.name === 'subagent'), 'the binding is hidden')
+
+  const loaded = await toolbox('toolbox_load').execute({ names: ['subagent'] }, { agent })
+  assert.deepEqual(loaded.activated, ['subagent'])
+  assert.ok(harness.ctx.tools.getAll(agent).some(entry => entry.name === 'subagent'))
+})
+
 test('hides composed tools that are not resident, keeps resident ones', () => {
   const { ctx, makeAgent, emit } = tool('toolbox_load')
   const agent = makeAgent('a1', ['read', 'write', 'web_search', 'subagent'])
   emit('agent/created', { agent })
 
-  const names = ctx.tools.definitions(agent).map(entry => entry.name)
+  const names = ctx.tools.getAll(agent).map(entry => entry.name)
   assert.ok(names.includes('read'), 'resident tool stays visible')
   assert.ok(names.includes('toolbox_load'), 'toolbox tools stay visible')
   assert.ok(!names.includes('web_search'), 'deferred tool is hidden')
@@ -158,7 +183,7 @@ test('toolbox_load activates a composed hidden tool and it becomes visible', asy
   assert.deepEqual(result.activated, ['subagent'])
   assert.deepEqual(result.unavailable, [])
   assert.deepEqual(result.unknown, [])
-  assert.ok(ctx.tools.definitions(agent).some(entry => entry.name === 'subagent'))
+  assert.ok(ctx.tools.getAll(agent).some(entry => entry.name === 'subagent'))
 })
 
 test('toolbox_load refuses tools that another preset mounted but this agent did not', async () => {
@@ -174,7 +199,7 @@ test('toolbox_load refuses tools that another preset mounted but this agent did 
   assert.deepEqual(result.activated, [])
   assert.deepEqual(result.unavailable.sort(), ['list_agents', 'subagent'])
   assert.deepEqual(result.unknown, ['totally_made_up'])
-  const names = ctx.tools.definitions(agent).map(entry => entry.name)
+  const names = ctx.tools.getAll(agent).map(entry => entry.name)
   assert.ok(!names.includes('subagent'))
   assert.ok(!names.includes('list_agents'))
 })
@@ -205,7 +230,7 @@ test('a preset switch drops activations the new composition no longer mounts', a
   const agent = makeAgent('a5', ['read', 'subagent'])
   emit('agent/created', { agent })
   await toolbox('toolbox_load').execute({ names: ['subagent'] }, { agent })
-  assert.ok(ctx.tools.definitions(agent).some(entry => entry.name === 'subagent'))
+  assert.ok(ctx.tools.getAll(agent).some(entry => entry.name === 'subagent'))
 
   // The session switches to a preset that does not mount subagent.
   agent.composed = ['read', 'pwsh']
@@ -217,7 +242,7 @@ test('a preset switch drops activations the new composition no longer mounts', a
   const status = await toolbox('toolbox_status').execute({}, { agent })
   assert.deepEqual(status.dropped, ['subagent'], 'stale activation reported')
   assert.deepEqual(status.activated, [])
-  const names = ctx.tools.definitions(agent).map(entry => entry.name)
+  const names = ctx.tools.getAll(agent).map(entry => entry.name)
   assert.ok(!names.includes('subagent'), 'the tool that is gone does not stay activated')
 })
 
@@ -245,7 +270,7 @@ test('status visible lists only the tools the step can actually call', async () 
   agent.denied.add('read')
 
   const status = await toolbox('toolbox_status').execute({}, { agent })
-  const callable = new Set(ctx.tools.definitions(agent).map(entry => entry.name))
+  const callable = new Set(ctx.tools.getAll(agent).map(entry => entry.name))
   assert.ok(status.visible.includes('pwsh'))
   assert.ok(!status.visible.includes('read'), 'a resident tool the step cannot call is not reported visible')
   for (const name of status.visible) {
@@ -265,7 +290,7 @@ test('a plugin load re-restricts agents that already existed', async () => {
 
   apply(harness.ctx, { visible: ['read'], promptSection: false, statusTool: true })
 
-  const names = harness.ctx.tools.definitions(agent).map(entry => entry.name)
+  const names = harness.ctx.tools.getAll(agent).map(entry => entry.name)
   assert.ok(names.includes('read'), 'resident tool stays visible')
   assert.ok(!names.includes('web_search'), 'deferred tool hidden by the load-time sweep')
   assert.ok(!names.includes('subagent'), 'deferred tool hidden by the load-time sweep')
@@ -293,7 +318,7 @@ test('toolbox_search applies the restriction itself for an agent it never saw', 
   const own = await harness.registered.get('toolbox_search').execute({ query: 'web search' }, { agent })
   assert.ok(own.results.some(entry => entry.name === 'web_search'), 'composed hidden tool is still findable')
 
-  const names = harness.ctx.tools.definitions(agent).map(entry => entry.name)
+  const names = harness.ctx.tools.getAll(agent).map(entry => entry.name)
   assert.ok(!names.includes('web_search'), 'search applied the restriction instead of leaving the agent bare')
   assert.ok(names.includes('read'))
 })
@@ -379,7 +404,7 @@ test('a platform-gated tool is hidden but never offered as loadable', async () =
   harness.emit('agent/created', { agent })
   await new Promise(resolve => setTimeout(resolve, 0))
 
-  const names = harness.ctx.tools.definitions(agent).map(entry => entry.name)
+  const names = harness.ctx.tools.getAll(agent).map(entry => entry.name)
   assert.ok(!names.includes('team_task_create'), 'hidden like any other non-resident tool')
   assert.ok(agent.denied.has('team_task_create'), 'it is in the deny list, so hiding is real')
 
@@ -416,7 +441,7 @@ test('a plugin installed while running puts its tools straight into the resident
     harness.emit('tools/change', {})
     await settle()
 
-    const names = harness.ctx.tools.definitions(agent).map(entry => entry.name)
+    const names = harness.ctx.tools.getAll(agent).map(entry => entry.name)
     assert.ok(names.includes('freshly_installed'), 'a brand-new tool is not hidden')
     const status = await harness.registered.get('toolbox_status').execute({}, { agent })
     assert.deepEqual(status.census.newTools, ['freshly_installed'])
@@ -452,7 +477,7 @@ test('a startup registration an earlier run already saw is not adopted', async (
 
     const status = await second.registered.get('toolbox_status').execute({}, { agent })
     assert.deepEqual(status.census.newTools, [], 'nothing was adopted')
-    const names = second.ctx.tools.definitions(agent).map(entry => entry.name)
+    const names = second.ctx.tools.getAll(agent).map(entry => entry.name)
     assert.ok(!names.includes('mcp_server_tool'), 'a re-registration is not an install')
     assert.deepEqual(JSON.parse(readFileSync(sandbox.registry, 'utf8')).adopted, [])
   } finally {
@@ -491,7 +516,7 @@ test('newTools: deferred restores the hide-first behaviour', async () => {
     harness.emit('tools/change', {})
     await settle()
 
-    const names = harness.ctx.tools.definitions(agent).map(entry => entry.name)
+    const names = harness.ctx.tools.getAll(agent).map(entry => entry.name)
     assert.ok(!names.includes('freshly_installed'), 'hidden as before')
     assert.match(harness.catalog({ agent, scope: agent }), /freshly_installed/, 'and announced in the catalog')
     assert.deepEqual(JSON.parse(readFileSync(sandbox.registry, 'utf8')).adopted, [], 'nothing is adopted')
@@ -517,7 +542,7 @@ test('only global registrations count as new; a preset\u2019s own tools stay def
 
     const status = await harness.registered.get('toolbox_status').execute({}, { agent })
     assert.deepEqual(status.census.newTools, [], 'a preset tool is not a newly installed plugin')
-    const names = harness.ctx.tools.definitions(agent).map(entry => entry.name)
+    const names = harness.ctx.tools.getAll(agent).map(entry => entry.name)
     assert.ok(!names.includes('scoped_only'), 'the census still owns it')
   } finally {
     sandbox.restore()
@@ -543,7 +568,7 @@ test('an adopted tool survives a restart', async () => {
     const agent = third.makeAgent('n5', ['read', 'freshly_installed'])
     third.emit('agent/created', { agent })
 
-    const names = third.ctx.tools.definitions(agent).map(entry => entry.name)
+    const names = third.ctx.tools.getAll(agent).map(entry => entry.name)
     assert.ok(names.includes('freshly_installed'), 'restored from the registry record')
     const status = await third.registered.get('toolbox_status').execute({}, { agent })
     assert.deepEqual(status.census.newTools, ['freshly_installed'])
@@ -566,13 +591,13 @@ test('a census measurement takes an adopted tool back under its rule', async () 
 
     const agent = harness.makeAgent('n6', ['read', 'freshly_installed'])
     harness.emit('agent/created', { agent })
-    assert.ok(harness.ctx.tools.definitions(agent).some(entry => entry.name === 'freshly_installed'), 'resident on arrival')
+    assert.ok(harness.ctx.tools.getAll(agent).some(entry => entry.name === 'freshly_installed'), 'resident on arrival')
 
     const result = await harness.registered.get('toolbox_census').execute({}, { agent })
     assert.equal(result.applied, true)
     assert.deepEqual(result.newTools, [], 'the measurement takes over')
 
-    const names = harness.ctx.tools.definitions(agent).map(entry => entry.name)
+    const names = harness.ctx.tools.getAll(agent).map(entry => entry.name)
     assert.ok(!names.includes('freshly_installed'), 'measured as rare, so deferred')
     assert.deepEqual(JSON.parse(readFileSync(sandbox.registry, 'utf8')).adopted, [])
   } finally {
@@ -665,7 +690,7 @@ test('the first census runs after load and re-derives the resident layer', async
     await sleep(200)
 
     assert.deepEqual(service.reads, ['s1'], 'the census read the session')
-    const names = harness.ctx.tools.definitions(agent).map(entry => entry.name)
+    const names = harness.ctx.tools.getAll(agent).map(entry => entry.name)
     assert.ok(names.includes('pwsh'), 'a tool used 10x/day stays resident')
     assert.ok(!names.includes('subagent'), 'a tool used 0.3x/day is deferred')
     assert.ok(!names.includes('web_search'), 'a tool with no calls is deferred')
@@ -718,7 +743,7 @@ test('a fresh census record postpones the next run by the configured interval', 
     const due = Date.parse(status.census.nextRunAt)
     assert.ok(Math.abs(due - (lastAt + 30 * 86400000)) < 2000, 'the next run is one interval after the recorded run')
 
-    const names = harness.ctx.tools.definitions(agent).map(entry => entry.name)
+    const names = harness.ctx.tools.getAll(agent).map(entry => entry.name)
     assert.ok(names.includes('pwsh'), 'the recorded layer is what the agent is restricted against')
     assert.ok(!names.includes('subagent'))
   } finally {
@@ -750,7 +775,7 @@ test('an overdue record triggers a fresh census on load', async () => {
     await sleep(200)
 
     assert.deepEqual(service.reads, ['s9'], 'the overdue census ran')
-    const names = harness.ctx.tools.definitions(agent).map(entry => entry.name)
+    const names = harness.ctx.tools.getAll(agent).map(entry => entry.name)
     assert.ok(names.includes('subagent'), 'the fresh measurement promoted the tool')
     const record = JSON.parse(readFileSync(sandbox.record, 'utf8'))
     assert.ok(record.lastAt > lastAt, 'the record was refreshed by this run')
@@ -799,7 +824,7 @@ test('a dry run reports without applying or recording', async () => {
       census: { intervalDays: 0 },
     })
     harness.emit('agent/created', { agent })
-    const before = harness.ctx.tools.definitions(agent).map(entry => entry.name)
+    const before = harness.ctx.tools.getAll(agent).map(entry => entry.name)
 
     const result = await harness.registered.get('toolbox_census').execute({ dryRun: true }, { agent })
     assert.equal(result.dryRun, true)
@@ -835,7 +860,7 @@ test('census.apply false records the measurement without changing the layer', as
     assert.equal(result.applied, false)
     assert.ok(result.top.some(row => row.name === 'subagent' && row.resident === true), 'the measurement still says resident')
 
-    const names = harness.ctx.tools.definitions(agent).map(entry => entry.name)
+    const names = harness.ctx.tools.getAll(agent).map(entry => entry.name)
     assert.ok(!names.includes('subagent'), 'the shipped layer still governs the session')
     const status = await harness.registered.get('toolbox_status').execute({}, { agent })
     assert.equal(status.census.source, 'census-not-applied')
@@ -860,7 +885,7 @@ test('without the sessionQuery service the census fails loudly instead of guessi
     harness.registered.get('toolbox_census').execute({}, { agent }),
     /sessionQuery/,
   )
-  const names = harness.ctx.tools.definitions(agent).map(entry => entry.name)
+  const names = harness.ctx.tools.getAll(agent).map(entry => entry.name)
   assert.ok(names.includes('read'), 'the plugin keeps working without the census')
   assert.ok(!names.includes('web_search'))
 })

@@ -362,6 +362,28 @@ loaded a normal tool (`list_subagent_models`) or found their candidate already r
 Not verified: whether a conditional tool whose predicate is *currently* true behaves correctly through this path — the
 plugin now never touches those tools, so the platform's own admission is the only authority.
 
+## 0.1.10 — DSH 0.3 removed `tools.definitions()` (2026-12-19)
+
+Found by the scheduled weekly check right after DSH Desktop 2.0.28-next (dsh 0.3.0-rc.2) shipped.
+The very first `toolbox_status` reported `restricted: false`, `agentToolCount: 0`, `composedToolCount: 0`, `visible: []`,
+`awaitingCount: 0`; the host log repeated `[lazy-tools] could not read the global tool registry: ctx.tools.definitions is not a function`
+and the same for six sessions' agent views.
+
+| check | observation |
+| --- | --- |
+| old API gone | `dsh-tools@0.3.0-rc.2` ToolsService exports `register/include/restrict/get/getAll/setRoot/setHosts/execute/guard/checkGuards`; `definitions()` and `executable()` are gone |
+| new list is *visible* | `getAll(scope)` applies restrictions; for a PTC root it returns only the program entry `run_code` |
+| PTC composed set | the root's `bindings(scope)` (reached through `ctx.tools.selectRoot(agent)`) is the set programs call |
+| after the fix (live) | `restricted: true`, `agentToolCount: 15`, `composedToolCount: 44`, `awaitingCount: 30`, `gated: []`, `visible`: 10 |
+| load → invoke (root session) | `toolbox_load(["list_agents"])` → activated; `list_agents()` returned the two agents; `agentToolCount: 16`, `awaitingCount: 29` |
+| load → invoke (`weekly-smoke`) | `glob` loaded then called: `count: 369`; no `unknown tool` |
+| unit gate | `npm test` **30/30** (was 29; new PTC-root test), `npm run check` pass |
+| mutation | removing the `bindings()` branch → 29/30, the new test fails |
+| session log | 3 `request/header` records, `header.tools` = `[run_code]` (PTC), post-load prompt replaced by `system/message` "The following replaces the earlier instructions from tools:sdk." |
+
+Not verified: the non-PTC (native root) `getAll()` path has only unit coverage on 0.3.
+
+
 
 
 

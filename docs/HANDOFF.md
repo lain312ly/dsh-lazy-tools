@@ -4,11 +4,14 @@
 > 读完本文 + [CONTRIBUTING](../CONTRIBUTING.md) + [MAINTENANCE](MAINTENANCE.md) 最新一节，就能无缝接上。
 > 写于 2026-12-12，对应 `v0.1.9`。
 
+> **2026-12-19 更新**：DSH 升到 `0.3.0-rc.2` / Desktop `2.0.28-next`，`tools.definitions()` 已移除 → 插件迁到 `getAll()` + PTC root `bindings()`，当前 `v0.1.10`（见 [MAINTENANCE](MAINTENANCE.md) 最新一节）。本文其余内容按 2026-12-12 的 `v0.1.9` 状态写就，§2.4「平台条件工具（gated）」在 0.3 已不适用（`when`/`executable()` 被删，`gated` 恒空）。
+
+
 ## 0. 一句话现状
 
 `dsh-lazy-tools` 是一个自用、已发布到 GitHub 的 DSH 插件（不是 npm）：把不常用的工具从每次请求里隐藏，
 模型需要时用 `toolbox_search` / `toolbox_load` 按需加载；常驻层由**每月自动普查**按真实调用量重算。
-`main` 干净、CI 绿、测试 29/29、最新 tag `v0.1.9`（安装片段指向 `#v0.1.9`）。
+`main` 干净、CI 绿、测试 30/30、最新 tag `v0.1.10`（安装片段指向 `#v0.1.10`）。
 
 ## 1. 仓库与运行环境
 
@@ -18,7 +21,7 @@
 | 当前版本 | `package.json` `0.1.9`；tag `v0.1.9`（`95780ff`），其后只有一次文档提交 |
 | 安装方式 | profile `desktop` 里以 `link:D:\AI-lain\code-learning\dsh-lazy-tools` 安装，entry id `include:lazy-tools` |
 | DSH | `@deepseek-ai/dsh 0.2.2-rc.5` / Desktop `2.0.24-next` / Electron 44.7.0（宿主 Node 24.21.0）/ PATH Node 24.19.0 |
-| 测试 | `npm test` → 29/29；`npm run check` 通过 |
+| 测试 | `npm test` → 30/30；`npm run check` 通过 |
 
 改完 `index.js` 必须让插件**重新加载**才生效（配置改动同样靠这一步）：
 
@@ -161,7 +164,7 @@ plugin_manager({ action: "set_plugin", target: "include:lazy-tools", enabled: tr
 ## 9. 接手第一步清单
 
 1. `cd D:\AI-lain\code-learning\dsh-lazy-tools`，`git status` 干净、`git describe --tags` = 最新 tag；
-2. `npm run check && npm test`（应 29/29）；
+2. `npm run check && npm test`（应 30/30）；
 3. 本会话调 `toolbox_status`，确认 `restricted: true`、`awaiting` 与 `gated` 不重叠；
 4. 读 [MAINTENANCE](MAINTENANCE.md) 最新一节 + [VERIFICATION](VERIFICATION.md) 里最新两节，知道最近两次事故；
 5. 有活就按 §7 发版，并在 `MAINTENANCE.md` 记一笔（即使无改动也要记「可用，无改动」）。

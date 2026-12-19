@@ -4,6 +4,23 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.10] — 2026-12-19
+
+### Fixed
+
+- **DSH 0.3.0-rc.2 (Desktop 2.0.28-next) compatibility: the plugin silently stopped hiding tools.**
+  `ctx.tools.definitions(scope)` no longer exists; the tool service now exposes
+  `getAll(scope)`. Every view read threw and was swallowed, so the snapshot and the
+  universe stayed empty: `restricted: false`, `agentToolCount: 0`, `composedToolCount: 0`.
+
+  Fix: list tools through `getAll(scope)`, and for a PTC root — whose `getAll()`
+  returns only its program entry (`run_code`) — read that root's `bindings(scope)`,
+  the registrations programs actually call. `tools.definitions()` is still used as a
+  fallback on older hosts.
+
+  Also: DSH 0.3 removed step-time `when` conditions and `tools.executable()`, so
+  `gated` is now always empty (`toolbox_load` can no longer answer `platformGated`).
+  A PTC-root regression test was added: `npm test` 29 → 30 cases.
 ## [0.1.9] — 2026-12-12
 
 ### Fixed

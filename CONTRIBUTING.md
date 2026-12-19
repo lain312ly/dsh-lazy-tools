@@ -8,7 +8,7 @@
 
 ```bash
 npm run check     # node --check + 清单/资源自检（package.json、locale、docs、patch、icon）
-npm test          # 内存 harness 行为测试（29 个用例，含普查/采纳/gated）
+npm test          # 内存 harness 行为测试（30 个用例，含普查/采纳/gated/PTC root）
 ```
 
 `npm run verify` 会读取 `~/.dsh/sessions` 里的真实会话日志，断言首个工具表足够小、且出现 `tool_addition`。

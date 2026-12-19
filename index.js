@@ -310,20 +310,55 @@ export function apply(ctx, rawConfig) {
     return snapshot
   }
 
+  /**
+   * List one scope's tool definitions across DSH tool-service generations.
+   *
+   * DSH 0.3 (0.3.0-rc.2) replaced `tools.definitions(scope)` with
+   * `tools.getAll(scope)`. The new list is the scope's *visible* set: the
+   * restrictions in force (this plugin's included) have already been applied.
+   * Callers that need the composed set must therefore read it with the
+   * restriction lifted — `liftRestriction()` does exactly that. Older hosts
+   * only have `definitions()`; keep reading it when `getAll()` is absent.
+   */
+  function listTools(service, agent) {
+    if (typeof service.getAll === 'function') {
+      const listed = service.getAll(agent)
+      // A PTC root's getAll() is only its program entry (`run_code`); the tools
+      // programs actually call are that root's bindings(). They are the
+      // compositions the root included from this service, so they are exactly
+      // the composed set this plugin needs — read with the restriction lifted.
+      // Native roots return the composed tools straight from getAll().
+      if (agent !== undefined && typeof service.selectRoot === 'function') {
+        try {
+          const root = service.selectRoot(agent)
+          if (root !== undefined && root !== null && typeof root.bindings === 'function') {
+            const bound = root.bindings(agent)
+            if (Array.isArray(bound) && bound.length > 0) return bound
+          }
+        } catch (error) {
+          warn(`could not read the program bindings for ${agent.id}`, error)
+        }
+      }
+      return listed
+    }
+    if (typeof service.definitions === 'function') return service.definitions(agent)
+    throw new Error('the tools service exposes neither getAll() nor definitions()')
+  }
+
   /** Global registry view, added to the universe. */
   function globalDefinitions() {
     try {
-      return absorb(ctx.tools.definitions(), true)
+      return absorb(listTools(ctx.tools, undefined), true)
     } catch (error) {
       warn('could not read the global tool registry', error)
       return new Map()
     }
   }
 
-  /** One agent's own pre-restriction view, added to the universe. */
+  /** One agent's composed view (call with the restriction lifted). */
   function snapshotFor(agent) {
     try {
-      return absorb(agent.ctx.tools.definitions(agent))
+      return absorb(listTools(agent.ctx.tools, agent))
     } catch (error) {
       warn(`could not read the agent tool view for ${agent.id}`, error)
       return new Map()
@@ -388,6 +423,9 @@ export function apply(ctx, rawConfig) {
    * `tools.definitions()` lists those regardless of the condition, but the step
    * admits them only when the owner's predicate passes, and `tools.executable()`
    * without a step set returns undefined for every conditional registration.
+   * Both exist only on DSH 0.2.x: DSH 0.3 removed step-time conditions and
+   * `executable()` altogether, so there is no gated set to report and the probe
+   * below degrades to an empty set (its leading typeof check does that).
    * Such tools are gated by the platform, not deferred by us: denying or
    * advertising them is how 0.1.8 produced a phantom activation
    * (`toolbox_load(["team_task_create"])` reported success, then the call failed
@@ -541,7 +579,7 @@ export function apply(ctx, rawConfig) {
   /** The agent's currently callable tool names, as the step sees them. */
   function agentView(agent) {
     try {
-      return new Set(agent.ctx.tools.definitions(agent).map(definition => definition.name))
+      return new Set(listTools(agent.ctx.tools, agent).map(definition => definition.name))
     } catch (error) {
       warn(`could not read the agent tool view for ${agent.id}`, error)
       return new Set()

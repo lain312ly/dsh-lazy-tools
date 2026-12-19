@@ -8,12 +8,53 @@
 
 | 日期 | DSH / Desktop | 结论 | 发版 | 详情 |
 | --- | --- | --- | --- | --- |
+| 2026-12-19（定时） | **0.3.0-rc.2 / 2.0.28-next（升级）** | **DSH 0.3 移除 `tools.definitions()` → 插件静默失效（`restricted:false`）；已修** | `v0.1.10` | 本节 |
 | 2026-12-12（提前执行 12-19 周检） | 0.2.2-rc.5 / 2.0.24-next（未变） | **可用，无改动**；真实会话冒烟 load→调用闭合，`awaiting ∩ gated = ∅` | 未发版 | 本节 |
 | 2026-12-12（手动，接手） | 0.2.2-rc.5 / 2.0.24-next（未变） | **可用，无改动**；HANDOFF §9 接手清单全过 | 未发版 | 本节 |
 | 2026-12-12（定时） | 0.2.2-rc.5 / 2.0.24-next（未变） | **发现幽灵激活：带 `when` 条件的工具被当成「可加载」**；已修 | `v0.1.9` | 本节 |
 | 2026-12-05（定时） | 0.2.2-rc.5 / 2.0.24-next（未变） | **0.1.7 回归：新工具采纳吞掉整个工具面，`restricted:false`**；已修 | `v0.1.8` | 本节 |
 | 2026-11-28（定时） | 0.2.2-rc.5 / 2.0.24-next（未变） | 可用，无改动 | 未发版 | 本节 |
 | 2026-11-24（手动，非定时） | 0.2.2-rc.5 / 2.0.24-next | 可用；顺手修掉提示词目录的误报 | `v0.1.5.1` | 本节 |
+
+## 2026-12-19 — 定时周检：DSH 升 0.3.0-rc.2，`tools.definitions()` 没了 → 插件静默失效，迁到 `getAll()` + PTC `bindings()`
+
+**结论**：这周 DSH 升级把插件打哑了（`restricted:false`、`agentToolCount:0`）。已修并发 `v0.1.10`。
+
+**环境**：`@deepseek-ai/dsh 0.3.0-rc.2`（dsh-tools 的 package.json）／Desktop **2.0.28-next**（app.asar 内 package.json）——上周是 0.2.2-rc.5 / 2.0.24-next。PATH Node 24.19.0。
+
+**静态**：修前 `npm run check` 通过、`npm test` 29/29（**单测也没抓到：mock 还提供 definitions()**）；修后 30/30。
+
+**症状**（09:42 本会话 `toolbox_status`）：`restricted:false`、`agentToolCount:0`、`composedToolCount:0`、`visible:[]`、`awaitingCount:0`、`gated:[]`。
+宿主日志 `~/.dsh/logs/desktop-next.log` 每几秒刷：`[lazy-tools] could not read the global tool registry: ctx.tools.definitions is not a function`，
+以及 6 个会话的 `could not read the agent tool view for session-…: agent.ctx.tools.definitions is not a function`。
+
+**根因**：DSH 0.3 的 ToolsService 公开面只剩 `register / include / restrict / get / getAll(scope) / setRoot / setHosts / execute / guard / checkGuards`——
+`definitions()` 与 `executable()` 都没了。插件两处读工具表（`snapshotFor`、`agentView`）仍在调 `definitions`，异常被 catch 吞掉 → snapshot/universe 全空 → deny 表空 → 不再 restrict。
+还有一层：0.3 的 `getAll(scope)` 返回的是**限制后的可见表**；对 **PTC root** 只返回程序入口 `run_code`（1 项）——`getAll` 不是组成表，
+组成表在那个 root 的 `bindings(scope)` 上（`ctx.tools.selectRoot(agent)` 能取到 root）。
+
+**修法**（`v0.1.10`，index.js）：
+- 新增 `listTools(service, agent)`：优先 `getAll(agent)`（旧宿主回退 `definitions(agent)`）；若 `service.selectRoot(agent)` 的 root 有 `bindings()`，用 `root.bindings(agent)`——
+  那是 PTC 程序真正能调的工具（root 从 tools service include 的 registrations，限制同样生效）。读之前 `liftRestriction()` 已释放本插件限制，所以拿到的是组成全集。
+- `gated`：0.3 删了 step-time `when` 与 `tools.executable()`，`gatedNamesOf` 的 typeof 守卫自动降级为空集 → 0.3 下 `gated` 恒 `[]`、`platformGated` 不会再出现；平台变化，不是回归。
+- 测试：harness mock 的 `definitions` → `getAll`；新增 PTC-root 用例（`getAll` 只给 `run_code`、`bindings` 给组成）→ **30/30**；变异检查去掉 bindings 分支 → 29/30。
+
+**验证**：
+
+| 检查 | 观察 |
+| --- | --- |
+| 重载 | 用 DSH 插件页开关 disable→enable（`plugin_manager` 不在本预设工具面里），随后立刻 `toolbox_status` |
+| 修后状态 | `restricted:true`、`agentToolCount:15`、`composedToolCount:44`、`awaitingCount:30`、`gated:[]`、`visible` 10 项（edit/read/write/read_image/todo_write/grep/web_fetch/job_output/web_search/fl_bash） |
+| 本会话 load→调用 | `toolbox_search("list agents")` → 10 条，`list_agents` loaded:false；`toolbox_load(["list_agents"])` → `activated:["list_agents"]`；调 `list_agents()` 成功（lead running / weekly-smoke inactive）；之后 `agentToolCount 16`、`awaitingCount 29`、`activated:["list_agents"]` |
+| 独立子代理 `weekly-smoke`（复用角色） | `restricted:true`、`agentToolCount:15→16`、`composedToolCount:44`、`awaiting:30→29`、`gated:[]`、`visible` 10；选 `glob`（非常驻、非 gated）→ search → load `activated:["glob"]` → **下一步真调** `glob({pattern:"*.md",path:"D:\\AI-lain\\code-learning"})` 成功 `count:369`；`unknown tool` 0 次；目录措辞「Deferred tools of your preset」 |
+| 会话日志 | `~/.dsh/sessions/--D-AI-lain-code-learning--/session-f12d6522…/session.v4.jsonl.zstd` 的 3 条 `request/header`：`header.tools` 都是 1 项（`run_code`）——PTC 预设只把程序入口给模型。激活后模型侧收到 `system/message`「The following replaces the earlier instructions from tools:sdk.」（seq 1297）= 0.3 PTC 下 tool-addition 的等价物，不是 header.tools +1 |
+| census | `residentCount:12`、`newTools:["remote_list_host_web_services"]`、`lastRunAt 11-27`、`nextRunAt 12-27` 未被动过，自洽 |
+| 日志 | 重载后 `lazy-tools` 无新报错 |
+
+**未验证 / 说明**：
+- 非 PTC（native root）预设下 0.3 的 `getAll()` 路径只有单测覆盖（mock），没起 cordis/lean 预设做真实会话冒烟。
+- weekly-smoke 注意到 `cua_run_code` 出现在 `awaiting` 里——那是 PTC 下的绑定名（`tools.cua_run_code`），语义上不是 toolbox 可 load 的延迟工具；未深究。
+- `guard()` 是 0.3 新的执行期否决机制，本插件未用（沿用 `restrict`）。
 
 ## 2026-12-12 — 提前执行 12-19 的周检（真实会话冒烟）
 
