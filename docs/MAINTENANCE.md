@@ -50,6 +50,7 @@
 | 会话日志 | `~/.dsh/sessions/--D-AI-lain-code-learning--/session-f12d6522…/session.v4.jsonl.zstd` 的 3 条 `request/header`：`header.tools` 都是 1 项（`run_code`）——PTC 预设只把程序入口给模型。激活后模型侧收到 `system/message`「The following replaces the earlier instructions from tools:sdk.」（seq 1297）= 0.3 PTC 下 tool-addition 的等价物，不是 header.tools +1 |
 | census | `residentCount:12`、`newTools:["remote_list_host_web_services"]`、`lastRunAt 11-27`、`nextRunAt 12-27` 未被动过，自洽 |
 | 日志 | 重载后 `lazy-tools` 无新报错 |
+| CI | `v0.1.10` tag 的 Actions run `50428009992` → **success**（completed） |
 
 **未验证 / 说明**：
 - 非 PTC（native root）预设下 0.3 的 `getAll()` 路径只有单测覆盖（mock），没起 cordis/lean 预设做真实会话冒烟。
