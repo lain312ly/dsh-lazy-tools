@@ -38,6 +38,8 @@
 - 搜索与拼写：`toolbox_search('定时任务')` → `total:4`，top 3 `schedule_create` / `schedule_edit` / `schedule_list` 带 `required`；`toolbox_load(['schedule_lst_typo'])` → `activated:[]`、`unknown:['schedule_lst_typo']`、`suggestions` 含 `schedule_list`（现场给了 schedule_create / schedule_list / schedule_edit 三个同类候选）。
 - 核心闭环：`toolbox_load(['schedule_list'])` → 下一步调用 `schedule_list({limit:2})` 成功（`total:12, shown:2`）。
 
+**CI 与推送**：`6be1b60` 的 `v0.2.0` tag Actions run `51925383037` 与 `main` run `51925382907` 均 **success**。推送时 DNS 把 `github.com` 解到不可达的 `20.205.243.166`（`api.github.com` 正常），用临时本地 CONNECT 代理指向可达边缘 IP `140.82.113.3` 完成 push（不改全局 git 配置 / hosts / TLS 校验，进程用完即关）。
+
 **未验证**：采纳刹车没有在真实宿主里人为制造 >5 个新工具爆发（避免污染生产 registry/常驻层），只有单测与变异覆盖；重启 DSH 跨进程恢复 `pending` 也只有单测覆盖。
 
 ## 2026-12-26 — 定时周检：DSH 0.3.0-rc.3 / Desktop 2.0.29-next，可用，无改动
