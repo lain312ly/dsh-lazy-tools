@@ -8,6 +8,7 @@
 
 | 日期 | DSH / Desktop | 结论 | 发版 | 详情 |
 | --- | --- | --- | --- | --- |
+| 2026-12-26（手动，新功能） | 0.3.0-rc.3 / 2.0.29-next（同今日周检） | **新增 `toolbox_why`、采纳刹车、搜索改进、cost 摘要**；现场验证通过 | `v0.2.0` | 本节 |
 | 2026-12-26（定时） | 0.3.0-rc.3 / 2.0.29-next（升级） | **可用，无改动**；v0.1.10 的 `getAll()`+PTC `bindings()` 仍正常；新工具采纳 14 个（日志逐条对应），gated 空 | 未发版 | 本节 |
 | 2026-12-19（定时） | **0.3.0-rc.2 / 2.0.28-next（升级）** | **DSH 0.3 移除 `tools.definitions()` → 插件静默失效（`restricted:false`）；已修** | `v0.1.10` | 本节 |
 | 2026-12-12（提前执行 12-19 周检） | 0.2.2-rc.5 / 2.0.24-next（未变） | **可用，无改动**；真实会话冒烟 load→调用闭合，`awaiting ∩ gated = ∅` | 未发版 | 本节 |
@@ -16,6 +17,28 @@
 | 2026-12-05（定时） | 0.2.2-rc.5 / 2.0.24-next（未变） | **0.1.7 回归：新工具采纳吞掉整个工具面，`restricted:false`**；已修 | `v0.1.8` | 本节 |
 | 2026-11-28（定时） | 0.2.2-rc.5 / 2.0.24-next（未变） | 可用，无改动 | 未发版 | 本节 |
 | 2026-11-24（手动，非定时） | 0.2.2-rc.5 / 2.0.24-next | 可用；顺手修掉提示词目录的误报 | `v0.1.5.1` | 本节 |
+
+## 2026-12-26 — 手动新增功能并发 `v0.2.0`（`toolbox_why` / 采纳刹车 / 搜索改进 / `savings`）
+
+**结论**：应用户要求实现四项新功能并发 `v0.2.0`，单测 30 → **36/36** 通过，`npm run check` 通过，重载后现场逐项验证。
+
+- **`toolbox_why(name)`**：返回常驻来源（`census` / `default-list` / `config.visible` / `adopted-new-tool`）、该 agent 当前是否可见/延迟、`schema` 声明字符数、census 行与阈值判定（verdict）、采纳与 pending 状态。放在 `TOOLBOX` 常量里（跟其它 `toolbox_*` 一样始终可见、不进延迟目录）——否则会陷入「要先 load 它才能问为什么」的循环；副作用是 harness 的 `composedToolCount` 基准 +1，相关断言已更新。
+- **采纳刹车**（`adoptionBatchLimit` 默认 5，`0` 关闭）：运行期「从未见过」的全局新工具先收集进 150ms burst 窗口；≤5 照常直接常驻，超过（或累计超过顶层已有的 `ADOPTED_LIMIT=32` 时对新名字扣留）放进 `pendingAdoption`，在 `toolbox_status.census.pendingNew` 报出并持久化到 `registry.json` 的 `pending` 字段。被扣的工具照常能用 `toolbox_load` 加载，下一次非 dryRun 的 `toolbox_census` 清空 pending 按使用频率判定。
+- **搜索与拼写**：`toolbox_search` 支持中文分词（整词 + 二元组）+ 内置意图同义词表 + 配置 `aliases`（直接命中优先于同义词命中），每条结果带 `required` 参数名；`toolbox_load` 对 `unknown` 额外返回 `unknownSuggestions`（前缀 / 子串 / 公共前缀 / 受限 Levenshtein，取前 3）。
+- **`toolbox_status.savings`**：`fullChars`、`initialDeclaredChars`（首次声明 = 常驻层 + 始终可见的 `toolbox_*`）、`catalogChars`（真实目录长度）、`declaredNowChars`（当前 `view`）、`activatedChars`、`initialSavedChars` / `initialSavedPercent`、`netSavedChars`；`census` 另加 `pendingNew` 与 `residentBreakdown`（`base` / `configVisible` / `adopted`）。
+
+**测试与变异**：
+- 新增 6 个用例（共 **36/36**）：刹车触发 / 小批不触发 / census 清空 pending、`toolbox_why` 多来源与缺失工具、中文同义词 + `aliases` + `required` 与 `unknownSuggestions`（含 `schedule_lst_typo` → `schedule_list`）、`savings` 账自洽与 load 后增长。
+- 变异检查：去掉刹车条件（退化为直接采纳）、去掉同义词命中、去掉拼写建议、去掉 `savings.netSavedChars`、去掉 `suggestionsFor` 公共前缀分支——5 次各自恰好使对应用例失败，恢复后 36/36。
+
+**现场验证**（本会话 `session-f12d6522-a14c-47f0-9560-0fbb99fd264b`，DSH 0.3.0-rc.3 / 2.0.29-next）：
+- 重载方式：profile 里没有 `plugin_manager`，用户窗口正在跑字幕转写任务不便切页面；改用 `cordis.patch.yml` 里 `- id: lazy-tools` 的 `disabled: false → true（3s）→ false` 原地切换并恢复逐字节原文，无需打开插件页，随后 `toolbox_why` 即出现在工具表。第一次曾因原块已含 `disabled: false` 导致临时重复键报 YAMLParseError，已当场恢复 `orig` 字节并确认恢复后无解析报错。
+- `toolbox_status`：`restricted:true`、`agentToolCount:17`、`composedToolCount:41`、`gated:[]`、`census.pendingNew:[]`；`savings`：`fullChars:96563`、`initialDeclaredChars:22394`、`catalogChars:625`、`declaredNowChars:22394`（与 initialDeclared 相等，activated 为空）、`initialSavedPercent:76`、`netSavedChars:73544`。
+- `toolbox_why`：`read` → `sources` 含 census、`row {calls:758, perDay:25.33, schemaChars:907}` 与判定原文；`designer` → `sources:['adopted-new-tool']`；`fl_bash` → `sources:['config.visible']`（11-27 普查行里没有 fl_bash，如实报 not in census）；`glob` → `resident:false`、`composition.awaiting:true`。
+- 搜索与拼写：`toolbox_search('定时任务')` → `total:4`，top 3 `schedule_create` / `schedule_edit` / `schedule_list` 带 `required`；`toolbox_load(['schedule_lst_typo'])` → `activated:[]`、`unknown:['schedule_lst_typo']`、`suggestions` 含 `schedule_list`（现场给了 schedule_create / schedule_list / schedule_edit 三个同类候选）。
+- 核心闭环：`toolbox_load(['schedule_list'])` → 下一步调用 `schedule_list({limit:2})` 成功（`total:12, shown:2`）。
+
+**未验证**：采纳刹车没有在真实宿主里人为制造 >5 个新工具爆发（避免污染生产 registry/常驻层），只有单测与变异覆盖；重启 DSH 跨进程恢复 `pending` 也只有单测覆盖。
 
 ## 2026-12-26 — 定时周检：DSH 0.3.0-rc.3 / Desktop 2.0.29-next，可用，无改动
 

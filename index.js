@@ -34,7 +34,7 @@ export const name = 'lazy-tools'
 export const inject = ['tools', 'systemPrompt']
 
 /** Tools that implement the disclosure mechanism itself; never hidden. */
-const TOOLBOX = ['toolbox_search', 'toolbox_load', 'toolbox_status', 'toolbox_census']
+const TOOLBOX = ['toolbox_search', 'toolbox_load', 'toolbox_status', 'toolbox_census', 'toolbox_why']
 
 /** PTC presentation transport; `tools.restrict()` rejects this name. */
 const RUN_CODE = 'run_code'
@@ -120,6 +120,10 @@ function normalizeConfig(raw) {
     statusTool: true,
     resumePreserve: true,
     newTools: 'resident',
+    /** Above this many never-seen global tools in one burst, hold them out of the resident layer. 0 disables. */
+    adoptionBatchLimit: 5,
+    /** Extra search keywords per tool name for toolbox_search (e.g. { schedule_list: ["定时任务"] }). */
+    aliases: {},
     census: { ...DEFAULT_CENSUS },
   }
   if (raw === null || typeof raw !== 'object') return config
@@ -134,6 +138,17 @@ function normalizeConfig(raw) {
   if (typeof raw.statusTool === 'boolean') config.statusTool = raw.statusTool
   if (typeof raw.resumePreserve === 'boolean') config.resumePreserve = raw.resumePreserve
   if (raw.newTools === 'resident' || raw.newTools === 'deferred') config.newTools = raw.newTools
+  if (Number.isInteger(raw.adoptionBatchLimit) && raw.adoptionBatchLimit >= 0) {
+    config.adoptionBatchLimit = Math.min(raw.adoptionBatchLimit, 200)
+  }
+  if (raw.aliases !== null && typeof raw.aliases === 'object' && !Array.isArray(raw.aliases)) {
+    for (const [name, list] of Object.entries(raw.aliases)) {
+      if (typeof name === 'string' && name.length > 0 && Array.isArray(list)) {
+        const clean = list.filter(item => typeof item === 'string' && item.trim().length > 0).map(item => item.trim())
+        if (clean.length > 0) config.aliases[name] = clean
+      }
+    }
+  }
 
   const census = raw.census
   if (census !== null && typeof census === 'object') {
@@ -169,6 +184,130 @@ const textBlock = text => [{ type: 'text', text }]
 
 /** Compact JSON that never carries `undefined`. */
 const asJson = value => JSON.stringify(value)
+
+/** Approximate declaration cost of one tool, matching runCensus schemaChars. */
+function definitionChars(definition) {
+  return definition === undefined || definition === null ? 0 : asJson(definition).length
+}
+
+/** Tokenize a search query for ASCII tool names and Chinese intent words alike. */
+function tokenizeQuery(query) {
+  const tokens = []
+  const raw = String(query || '').toLowerCase()
+  for (const match of raw.matchAll(/[a-z0-9_]+|[\u3400-\u9fff]+/g)) {
+    const token = match[0]
+    if (/[\u3400-\u9fff]/.test(token)) {
+      tokens.push(token)
+      for (let i = 0; i + 2 <= token.length; i++) tokens.push(token.slice(i, i + 2))
+    } else {
+      for (const part of token.split('_')) if (part.length >= 2 && !tokens.includes(part)) tokens.push(part)
+      if (token.length >= 2 && !tokens.includes(token)) tokens.push(token)
+    }
+  }
+  return [...new Set(tokens)]
+}
+
+/** Built-in intent vocabulary: common words map to tool-name/description keywords. */
+const QUERY_SYNONYMS = {
+  shell: ['pwsh', 'bash', 'command', 'powershell'],
+  terminal: ['pwsh', 'bash', 'command'],
+  powershell: ['pwsh'],
+  命令: ['command', 'shell', 'pwsh', 'bash'],
+  终端: ['shell', 'pwsh', 'bash', 'terminal'],
+  命令行: ['command', 'shell', 'pwsh', 'bash'],
+  读文件: ['read', 'file'],
+  看文件: ['read', 'file'],
+  写文件: ['write', 'file'],
+  改文件: ['edit', 'file'],
+  修改文件: ['edit', 'file'],
+  找文件: ['glob', 'grep'],
+  搜索文件: ['glob', 'grep'],
+  网页: ['web', 'fetch', 'search'],
+  截图: ['screenshot', 'image', 'screen'],
+  看图: ['image', 'read_image'],
+  图片: ['image'],
+  定时: ['schedule', 'cron'],
+  定时任务: ['schedule', 'cron'],
+  子代理: ['subagent', 'agent'],
+  代理: ['subagent', 'agent'],
+  后台任务: ['job'],
+  消息: ['message', 'im'],
+  发消息: ['send_message', 'message', 'im'],
+  群: ['im', 'group'],
+  飞书: ['lark', 'im'],
+  读取: ['read'],
+  写入: ['write'],
+  编辑: ['edit'],
+  修改: ['edit'],
+}
+
+/** Synonym tokens for query tokens (built-in + user aliases). */
+function expandedSynonyms(tokens, aliasMap) {
+  const out = []
+  const push = word => { const w = String(word).toLowerCase(); if (w.length >= 2 && !tokens.includes(w) && !out.includes(w)) out.push(w) }
+  for (const token of tokens) {
+    for (const part of token.split('_')) {
+      for (const extra of QUERY_SYNONYMS[part] || []) push(extra)
+    }
+    for (const extra of QUERY_SYNONYMS[token] || []) push(extra)
+  }
+  for (const [canonical, list] of Object.entries(aliasMap || {})) {
+    const aliasTokens = new Set(list.flatMap(word => tokenizeQuery(word)))
+    const canonicalTokens = tokenizeQuery(canonical)
+    if (tokens.some(token => aliasTokens.has(token) || canonicalTokens.includes(token) || list.some(w => w.toLowerCase() === token))) {
+      for (const word of canonicalTokens) push(word)
+    }
+  }
+  return out
+}
+
+/** Levenshtein distance with an early exit above maxDist. */
+function editDistance(a, b, maxDist) {
+  if (Math.abs(a.length - b.length) > maxDist) return maxDist + 1
+  let prev = Array.from({ length: b.length + 1 }, (_, i) => i)
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i]
+    let best = i
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a.charCodeAt(i - 1) === b.charCodeAt(j - 1) ? 0 : 1
+      const v = Math.min(cur[j - 1] + 1, prev[j] + 1, prev[j - 1] + cost)
+      cur.push(v)
+      if (v < best) best = v
+    }
+    if (best > maxDist) return maxDist + 1
+    prev = cur
+  }
+  return prev[b.length]
+}
+
+/** Up to `limit` plausible tool names for one mistyped name. */
+function suggestionsFor(missing, candidates, limit = 3) {
+  const m = String(missing).toLowerCase()
+  if (m.length < 3) return []
+  const scored = []
+  for (const candidate of candidates) {
+    const c = String(candidate).toLowerCase()
+    let score = 0
+    if (c === m) score = 200
+    else if (c.startsWith(m) || m.startsWith(c)) score = 120 - Math.abs(c.length - m.length)
+    else if (c.includes(m) || m.includes(c)) score = 90 - Math.abs(c.length - m.length)
+    else {
+      // Shared prefix (e.g. schedule_lst_typo vs schedule_list) or edit distance.
+      let lcp = 0
+      while (lcp < m.length && lcp < c.length && m[lcp] === c[lcp]) lcp++
+      const minPrefix = Math.min(8, Math.max(4, Math.floor(m.length / 2)))
+      if (lcp >= minPrefix) score = 70 + lcp - Math.abs(c.length - m.length)
+      else {
+        const maxDist = Math.max(2, Math.floor(m.length / 3))
+        const d = editDistance(m, c, maxDist)
+        if (d <= maxDist) score = 60 - d * 10
+      }
+    }
+    if (score > 0) scored.push([score, candidate])
+  }
+  scored.sort((left, right) => right[0] - left[0] || left[1].localeCompare(right[1]))
+  return scored.slice(0, limit).map(entry => entry[1])
+}
 
 /** One-line parameter digest used by toolbox_load results. */
 function parameterDigest(definition) {
@@ -208,6 +347,14 @@ export function apply(ctx, rawConfig) {
    * survive restarts through the registry record.
    */
   const adopted = new Set()
+  /** New tools held by the adoption brake (not resident; still loadable via toolbox_load). */
+  const pendingAdoption = new Set()
+  /** Names considered inside the current burst window, for the batch brake. */
+  const burstSeen = new Set()
+  /** Whether the current burst window already tripped the brake. */
+  let burstHeld = false
+  /** End timestamp (ms) of the current burst window. */
+  let burstUntil = 0
   /** Global tool names this plugin knew at the end of earlier runs. */
   const previousKnown = new Set()
   /** Global tool names seen in this run so far. */
@@ -265,7 +412,7 @@ export function apply(ctx, rawConfig) {
     return [...set].sort()
   }
 
-  /** Take one newly registered global tool into the resident layer.
+  /** Queue one never-before-seen global tool for the burst-window adoption decision (flushAdoptionBurst).
    *
    * Only a name this installation has *never* shown before counts. Startup is
    * not an install: MCP servers and the CUA driver register their tools a moment
@@ -279,15 +426,52 @@ export function apply(ctx, rawConfig) {
    *
    * @param toolName - the global tool that just appeared.
    */
-  function considerAdoption(toolName) {
+  function considerAdoption(toolName, fresh) {
     if (config.newTools !== 'resident') return
     if (toolName === RUN_CODE || TOOLBOX.includes(toolName)) return
-    if (!recordLoaded || previousKnown.has(toolName)) return
-    if (adopted.has(toolName)) return
-    adopted.add(toolName)
-    registryDirty = true
-    invalidateResident()
-    warn(`"${toolName}" was never seen in an earlier run, so it joined the resident layer`)
+    if (!recordLoaded || !baselined || previousKnown.has(toolName)) return
+    if (adopted.has(toolName) || pendingAdoption.has(toolName)) return
+    fresh.add(toolName)
+  }
+
+  /** Decide what one batch of new global names may do.
+   *
+   * A trickle of genuinely new tools (1–adoptionBatchLimit per burst window)
+   * keeps the original behaviour: they become resident so a plugin installed
+   * mid-session needs no load step. A burst larger than adoptionBatchLimit (or
+   * pushing adopted past ADOPTED_LIMIT) is held in pendingAdoption instead —
+   * still loadable through toolbox_load, reported in toolbox_status, without
+   * swelling the resident layer (the 0.1.7 failure mode). A census absorbs
+   * pending names either way.
+   */
+  function flushAdoptionBurst(fresh) {
+    const now = Date.now()
+    if (now >= burstUntil) {
+      burstSeen.clear()
+      burstHeld = false
+      burstUntil = now + 150
+    }
+    if (fresh.size === 0) return
+    for (const name of fresh) burstSeen.add(name)
+    if (!burstHeld && config.adoptionBatchLimit > 0 && burstSeen.size > config.adoptionBatchLimit) {
+      burstHeld = true
+    }
+    const heldNow = []
+    for (const name of fresh) {
+      if (adopted.has(name) || pendingAdoption.has(name)) continue
+      if (burstHeld || adopted.size >= ADOPTED_LIMIT) {
+        pendingAdoption.add(name)
+        heldNow.push(name)
+        registryDirty = true
+      } else {
+        adopted.add(name)
+        invalidateResident()
+        registryDirty = true
+      }
+    }
+    if (heldNow.length > 0) {
+      warn(`held ${heldNow.length} new tool(s) out of the resident layer (adoption brake): ${heldNow.join(', ')}`)
+    }
   }
 
   /**
@@ -297,15 +481,17 @@ export function apply(ctx, rawConfig) {
    */
   const absorb = (definitions, global = false) => {
     const snapshot = new Map()
+    const fresh = new Set()
     for (const definition of definitions) {
       if (global && !knownNow.has(definition.name)) {
         knownNow.add(definition.name)
         registryDirty = true
-        if (baselined) considerAdoption(definition.name)
+        if (baselined) considerAdoption(definition.name, fresh)
       }
       snapshot.set(definition.name, definition)
       universe.set(definition.name, definition)
     }
+    if (global && baselined) flushAdoptionBurst(fresh)
     if (registryDirty) flushRegistry()
     return snapshot
   }
@@ -817,6 +1003,7 @@ export function apply(ctx, rawConfig) {
       if (typeof name === 'string' && name.length > 0) previousKnown.add(name)
     }
     const adoptedList = Array.isArray(record.adopted) ? record.adopted.filter(name => typeof name === 'string') : []
+    const pendingList = Array.isArray(record.pending) ? record.pending.filter(name => typeof name === 'string').slice(0, 128) : []
     if (adoptedList.length > ADOPTED_LIMIT) {
       warn(`ignoring an adopted-tools list of ${adoptedList.length} names (limit ${ADOPTED_LIMIT}); `
         + 'it can only be a startup registration mistake')
@@ -826,6 +1013,7 @@ export function apply(ctx, rawConfig) {
       if (name === RUN_CODE || TOOLBOX.includes(name)) continue
       adopted.add(name)
     }
+    for (const name of pendingList) pendingAdoption.add(name)
     invalidateResident()
   }
 
@@ -834,7 +1022,7 @@ export function apply(ctx, rawConfig) {
     if (!registryDirty) return
     registryDirty = false
     const path = registryPath()
-    const payload = { version: 2, known: [...knownNow].sort(), adopted: [...adopted].sort() }
+    const payload = { version: 2, known: [...knownNow].sort(), adopted: [...adopted].sort(), pending: [...pendingAdoption].sort() }
     try {
       mkdirSync(dirname(path), { recursive: true })
       const temporary = `${path}.tmp`
@@ -1093,6 +1281,11 @@ export function apply(ctx, rawConfig) {
       if (dryRun) return result
       censusAt = result.lastAt
       census = result
+      const hadPending = pendingAdoption.size > 0
+      pendingAdoption.clear()
+      burstSeen.clear()
+      burstHeld = false
+      if (hadPending) registryDirty = true
       // A measured tool is the census's business again: drop it from the adopted
       // set so it can go back to the deferred layer when its usage says so. A
       // name the installation no longer registers is dropped as well.
@@ -1106,8 +1299,8 @@ export function apply(ctx, rawConfig) {
           adoptedChanged = true
         }
       }
-      if (adoptedChanged) {
-        invalidateResident()
+      if (adoptedChanged || hadPending) {
+        if (adoptedChanged) invalidateResident()
         registryDirty = true
         flushRegistry()
         result.adopted = [...adopted].sort()
@@ -1195,8 +1388,10 @@ export function apply(ctx, rawConfig) {
           ? args.limit
           : config.searchLimit
         const limit = Math.min(requested, 50)
-        const tokens = query.toLowerCase().split(/[^a-z0-9_]+/).filter(token => token.length > 0)
-        if (tokens.length === 0) throw new Error('query must contain at least one searchable word')
+        const tokens = tokenizeQuery(query)
+        const synonyms = expandedSynonyms(tokens, config.aliases)
+        if (tokens.length === 0 && synonyms.length === 0) return { query, tokens, synonyms, total: 0, results: [] }
+        globalDefinitions()
         const agent = exec ? exec.agent : undefined
         const state = agent === undefined ? undefined : ensureState(agent)
         const pool = poolFor(agent)
@@ -1210,24 +1405,30 @@ export function apply(ctx, rawConfig) {
           if (state !== undefined && state.activated.has(toolName)) continue
           if (!manageable(state, toolName)) continue
           const description = typeof definition.description === 'string' ? definition.description : ''
-          const haystack = `${toolName} ${description}`.toLowerCase()
+          const aliasWords = Array.isArray(config.aliases[toolName]) ? config.aliases[toolName].join(' ') : ''
+          const haystack = `${toolName} ${description} ${aliasWords}`.toLowerCase()
           const nameLower = toolName.toLowerCase()
-          const hits = tokens.filter(token => haystack.includes(token))
-          if (hits.length === 0) continue
-          const nameHit = hits.some(token => nameLower.includes(token))
+          const directHits = tokens.filter(token => haystack.includes(token))
+          const synHits = synonyms.filter(token => haystack.includes(token))
+          if (directHits.length === 0 && synHits.length === 0) continue
+          const nameHit = directHits.some(token => nameLower.includes(token)) || synonyms.some(token => nameLower.includes(token))
+          // Direct query words rank ahead of synonym-only matches.
+          const score = (directHits.length > 0 ? (nameHit ? 0 : 10) : 30) - directHits.length * 2 - Math.min(synHits.length, 4)
           results.push({
             name: toolName,
-            score: (nameHit ? 0 : 10) - hits.length,
+            score,
             description: description.length > 160 ? `${description.slice(0, 157)}...` : description,
             loaded: false,
+            required: parameterDigest(definition).required,
           })
         }
         results.sort((left, right) => left.score - right.score || left.name.localeCompare(right.name))
         return {
           query,
           tokens,
+          synonyms,
           total: results.length,
-          results: results.slice(0, limit).map(({ name: toolName, description, loaded }) => ({ name: toolName, description, loaded })),
+          results: results.slice(0, limit).map(({ name: toolName, description, loaded, required }) => ({ name: toolName, description, loaded, required })),
         }
       },
     })
@@ -1321,6 +1522,14 @@ export function apply(ctx, rawConfig) {
           mutating = false
         }
 
+        const unknownSuggestions = {}
+        if (unknown.length > 0) {
+          const candidates = [...new Set([...snapshot.keys(), ...universe.keys()])].filter(toolName => !TOOLBOX.includes(toolName))
+          for (const missing of unknown) {
+            const near = suggestionsFor(missing, candidates)
+            if (near.length > 0) unknownSuggestions[missing] = near
+          }
+        }
         const loaded = activated.map(toolName => ({
           name: toolName,
           ...parameterDigest(snapshot.get(toolName)),
@@ -1331,6 +1540,7 @@ export function apply(ctx, rawConfig) {
           unavailable,
           platformGated,
           unknown,
+          unknownSuggestions,
           dropped: [...state.dropped],
           loaded,
           note: activated.length > 0
@@ -1413,6 +1623,98 @@ export function apply(ctx, rawConfig) {
   // toolbox_status: capability probe and diagnostics.
   // ---------------------------------------------------------------------
 
+  // Explain a single tool's layer membership and why.
+  try {
+    ctx.tools.register({
+      name: 'toolbox_why',
+      description: 'Explain why a tool is resident, deferred, adopted, or held by the adoption brake, with its census numbers and the active thresholds.',
+      parameters: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', description: 'Tool name to inspect.' },
+        },
+        required: ['name'],
+        additionalProperties: false,
+      },
+      output: {
+        schema: { type: 'object' },
+        render: (_args, value) => textBlock(asJson(value)),
+      },
+      execute: async (args, exec) => {
+        const name = String(args && args.name || '')
+        if (name.length === 0) throw new Error('name must be a non-empty tool name')
+        const agent = exec ? exec.agent : undefined
+        const state = agent === undefined ? undefined : ensureState(agent)
+        globalDefinitions()
+        const pool = agent === undefined ? universe : poolFor(agent)
+        const definition = pool.get(name) || universe.get(name)
+        const view = agent === undefined ? new Set() : agentView(agent)
+        const resident = residentSet()
+        const residentBase = census !== undefined && config.census.apply ? census.resident : DEFAULT_VISIBLE
+        const sources = []
+        if (name === RUN_CODE) sources.push('ptc-transport')
+        if (TOOLBOX.includes(name)) sources.push('toolbox-builtin')
+        if (residentBase.includes(name)) sources.push(census !== undefined && config.census.apply ? 'census' : 'default-list')
+        if (config.visible.includes(name)) sources.push('config.visible')
+        if (adopted.has(name)) sources.push('adopted-new-tool')
+        const row = census !== undefined && Array.isArray(census.rows) ? census.rows.find(entry => entry.name === name) : undefined
+        const thresholds = censusThresholds()
+        let censusVerdict
+        if (row === undefined) {
+          censusVerdict = census === undefined
+            ? 'No census record is loaded on this machine; run toolbox_census to measure.'
+            : 'Not in the recorded census (never called in its window, or registered after it). Run toolbox_census to measure.'
+        } else if (row.resident) {
+          censusVerdict = 'Resident by census: perDay ' + row.perDay + (row.perDay >= thresholds.dominantCallsPerDay ? ' >= dominantCallsPerDay ' + thresholds.dominantCallsPerDay : ' >= minCallsPerDay ' + thresholds.minCallsPerDay) + ', schemaChars ' + row.schemaChars + ' vs maxSchemaChars ' + thresholds.maxSchemaChars
+        } else if (row.perDay >= thresholds.dominantCallsPerDay) {
+          censusVerdict = 'Not resident (exempt transport or toolbox tool).'
+        } else if (row.schemaChars !== null && row.schemaChars > thresholds.maxSchemaChars) {
+          censusVerdict = 'Rejected by schema size: schemaChars ' + row.schemaChars + ' > maxSchemaChars ' + thresholds.maxSchemaChars + ' (perDay ' + row.perDay + ' < dominantCallsPerDay ' + thresholds.dominantCallsPerDay + ').'
+        } else {
+          censusVerdict = 'Rejected by call rate: perDay ' + row.perDay + ' < minCallsPerDay ' + thresholds.minCallsPerDay + '.'
+        }
+        const residentNow = resident.has(name)
+        let explanation
+        if (TOOLBOX.includes(name)) explanation = 'Built-in toolbox tool; always visible so deferred tools can be found and loaded.'
+        else if (name === RUN_CODE) explanation = 'PTC program entry; cannot be hidden by tools.restrict().'
+        else if (residentNow) explanation = 'Resident via: ' + (sources.join(', ') || 'unknown source') + '.'
+        else if (pendingAdoption.has(name)) explanation = 'Held out of the resident layer by the adoption brake (newTools policy); call toolbox_load to use it now, or run toolbox_census so usage decides.'
+        else if (config.newTools === 'deferred') explanation = 'Deferred (newTools policy is deferred). Load on demand via toolbox_load.'
+        else explanation = 'Deferred: not in the resident layer; load on demand via toolbox_load.'
+        return {
+          name,
+          known: definition !== undefined || row !== undefined,
+          resident: residentNow,
+          explanation,
+          sources,
+          composition: {
+            inComposition: pool.has(name),
+            visibleNow: agent !== undefined ? view.has(name) : null,
+            awaiting: agent !== undefined && state !== undefined ? awaitingNames(agent).includes(name) : null,
+            activated: state !== undefined ? state.activated.has(name) : false,
+            gated: state !== undefined ? state.gated.has(name) : false,
+          },
+          schema: definition !== undefined ? definitionChars(definition) : (row ? row.schemaChars : null),
+          parameters: parameterDigest(definition),
+          census: {
+            lastRunAt: censusAt === undefined ? null : new Date(censusAt).toISOString(),
+            thresholds,
+            row: row || null,
+            verdict: censusVerdict,
+          },
+          adoption: {
+            policy: config.newTools,
+            batchLimit: config.adoptionBatchLimit,
+            adopted: adopted.has(name),
+            pendingNew: pendingAdoption.has(name),
+          },
+        }
+      },
+    })
+  } catch (error) {
+    warn('could not register toolbox_why', error)
+  }
+
   if (config.statusTool) {
     try {
       ctx.tools.register({
@@ -1451,6 +1753,46 @@ export function apply(ctx, rawConfig) {
           }
 
           const due = censusDueAt()
+          let savings
+          try {
+            let fullChars = 0
+            for (const [toolName, definition] of pool) {
+              if (toolName !== RUN_CODE) fullChars += definitionChars(definition)
+            }
+            const residentNow = residentSet()
+            let initialDeclaredChars = 0
+            let declaredNowChars = 0
+            for (const toolName of view) {
+              if (toolName === RUN_CODE) continue
+              const size = definitionChars(pool.get(toolName) || universe.get(toolName))
+              declaredNowChars += size
+              // Initial request = resident layer + always-visible toolbox tools.
+              if (residentNow.has(toolName) || TOOLBOX.includes(toolName)) initialDeclaredChars += size
+            }
+            let catalogChars = 0
+            if (config.promptSection) {
+              try { catalogChars = catalogText(agent !== undefined ? { agent } : {}).length } catch (error) { catalogChars = 0 }
+            }
+            let activatedChars = 0
+            if (state !== undefined) {
+              for (const toolName of state.activated) {
+                activatedChars += definitionChars(pool.get(toolName) || universe.get(toolName))
+              }
+            }
+            const initialSavedChars = fullChars - initialDeclaredChars - catalogChars
+            savings = {
+              fullChars,
+              initialDeclaredChars,
+              catalogChars,
+              declaredNowChars,
+              activatedChars,
+              initialSavedChars,
+              initialSavedPercent: fullChars > 0 ? Math.round((100 * initialSavedChars) / fullChars) : 0,
+              netSavedChars: fullChars - declaredNowChars - catalogChars,
+            }
+          } catch (error) {
+            savings = { error: String((error && error.message) || error) }
+          }
           return {
             provider: selection !== undefined ? selection.provider : null,
             model: selection !== undefined ? selection.model : null,
@@ -1471,6 +1813,7 @@ export function apply(ctx, rawConfig) {
             // admits or refuses them per step, so they are neither hidden by
             // this plugin nor loadable through it.
             gated: state !== undefined ? [...state.gated].sort() : [],
+            savings,
             census: {
               enabled: config.census.enabled,
               intervalDays: config.census.intervalDays,
@@ -1487,6 +1830,12 @@ export function apply(ctx, rawConfig) {
               record: censusPath(),
               newToolsPolicy: config.newTools,
               newTools: [...adopted].sort(),
+              pendingNew: [...pendingAdoption].sort(),
+              residentBreakdown: {
+                base: (census !== undefined && config.census.apply ? census.resident : DEFAULT_VISIBLE).filter(name => name !== RUN_CODE),
+                configVisible: [...config.visible],
+                adopted: [...adopted].sort(),
+              },
               adoptedRecord: registryPath(),
             },
           }

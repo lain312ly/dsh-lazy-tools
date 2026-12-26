@@ -11,7 +11,7 @@
 
 `dsh-lazy-tools` 是一个自用、已发布到 GitHub 的 DSH 插件（不是 npm）：把不常用的工具从每次请求里隐藏，
 模型需要时用 `toolbox_search` / `toolbox_load` 按需加载；常驻层由**每月自动普查**按真实调用量重算。
-`main` 干净、CI 绿、测试 30/30、最新 tag `v0.1.10`（安装片段指向 `#v0.1.10`）。
+`main` 干净、CI 绿、测试 36/36、最新 tag `v0.2.0`（安装片段指向 `#v0.2.0`）。
 
 ## 1. 仓库与运行环境
 
@@ -21,7 +21,7 @@
 | 当前版本 | `package.json` `0.1.9`；tag `v0.1.9`（`95780ff`），其后只有一次文档提交 |
 | 安装方式 | profile `desktop` 里以 `link:D:\AI-lain\code-learning\dsh-lazy-tools` 安装，entry id `include:lazy-tools` |
 | DSH | `@deepseek-ai/dsh 0.2.2-rc.5` / Desktop `2.0.24-next` / Electron 44.7.0（宿主 Node 24.21.0）/ PATH Node 24.19.0 |
-| 测试 | `npm test` → 30/30；`npm run check` 通过 |
+| 测试 | `npm test` → 36/36；`npm run check` 通过 |
 
 改完 `index.js` 必须让插件**重新加载**才生效（配置改动同样靠这一步）：
 
@@ -164,7 +164,7 @@ plugin_manager({ action: "set_plugin", target: "include:lazy-tools", enabled: tr
 ## 9. 接手第一步清单
 
 1. `cd D:\AI-lain\code-learning\dsh-lazy-tools`，`git status` 干净、`git describe --tags` = 最新 tag；
-2. `npm run check && npm test`（应 30/30）；
+2. `npm run check && npm test`（应 36/36）；
 3. 本会话调 `toolbox_status`，确认 `restricted: true`、`awaiting` 与 `gated` 不重叠；
 4. 读 [MAINTENANCE](MAINTENANCE.md) 最新一节 + [VERIFICATION](VERIFICATION.md) 里最新两节，知道最近两次事故；
 5. 有活就按 §7 发版，并在 `MAINTENANCE.md` 记一笔（即使无改动也要记「可用，无改动」）。

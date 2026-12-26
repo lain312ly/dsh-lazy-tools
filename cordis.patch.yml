@@ -13,6 +13,10 @@
         # <DSH_HOME>/lazy-tools/registry.json); "deferred" keeps the old
         # hide-first behaviour.
         newTools: resident
+        # Adoption brake: >5 never-seen tools in one burst are held out of the
+        # resident layer (reported in toolbox_status.census.pendingNew, still
+        # loadable via toolbox_load) until a census measures them. 0 disables.
+        adoptionBatchLimit: 5
         # The resident layer re-calibrates from this machine's own tool calls.
         # The interval counts from the end of the last census, not from install;
         # set intervalDays: 0 to keep it manual (toolbox_census).

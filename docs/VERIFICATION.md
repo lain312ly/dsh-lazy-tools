@@ -383,6 +383,20 @@ and the same for six sessions' agent views.
 
 Not verified: the non-PTC (native root) `getAll()` path has only unit coverage on 0.3.
 
+## 0.2.0 — toolbox_why, adoption brake, search intent, savings (2026-12-26)
+
+| check | observation |
+| --- | --- |
+| unit + package gate | `npm run check` pass; `npm test` **36/36** (6 new cases; hardcoded composed counts updated for the 5th toolbox meta tool) |
+| mutation | removing burst brake, synonym hits, unknownSuggestions, LCP suggestion branch, or netSavedChars formula → each fails its own test only |
+| reload | `disabled` toggle on `- id: lazy-tools` in profile `cordis.patch.yml` (no GUI navigation, user window untouched); file restored byte-identical |
+| live savings | `restricted: true`, `fullChars: 96563`, `initialDeclaredChars: 22394`, `declaredNowChars: 22394` (0 activations), `catalogChars: 625`, `initialSavedPercent: 76`, `netSavedChars: 73544` |
+| live `toolbox_why` | `read` census row `{calls:758, perDay:25.33}` + verdict; `designer` `adopted-new-tool`; `fl_bash` `config.visible`; `glob` deferred `awaiting:true` |
+| live search / typo | `toolbox_search('定时任务')` → `schedule_create/edit/list` with `required`; typo `schedule_lst_typo` → suggestions include `schedule_list` |
+| core load → invoke loop | `toolbox_load(['schedule_list'])` → `schedule_list({limit:2})` returned `total:12, shown:2` |
+
+Not verified: >5-name adoption burst on the live host (unit + mutation only, to avoid polluting the real registry).
+
 
 
 

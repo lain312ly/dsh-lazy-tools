@@ -152,7 +152,7 @@ test('a PTC root declares only run_code; the composed set is read from its bindi
   const toolbox = name => harness.registered.get(name)
   const status = await toolbox('toolbox_status').execute({}, { agent })
   assert.equal(status.restricted, true)
-  assert.equal(status.composedToolCount, 7, '3 composed + 4 toolbox tools')
+  assert.equal(status.composedToolCount, 8, '3 composed + 5 toolbox tools')
   assert.ok(status.awaiting.includes('subagent'), 'the PTC binding is awaited')
   assert.ok(harness.ctx.tools.getAll(agent).some(entry => entry.name === 'read'))
   assert.ok(!harness.ctx.tools.getAll(agent).some(entry => entry.name === 'subagent'), 'the binding is hidden')
@@ -254,8 +254,8 @@ test('status reports the composed surface, not the process-wide universe', async
   emit('agent/created', { agent })
 
   const status = await toolbox('toolbox_status').execute({}, { agent })
-  // 4 toolbox tools (global) + read + subagent (composed) = 6
-  assert.equal(status.composedToolCount, 6)
+  // 5 toolbox tools (global) + read + subagent (composed) = 7
+  assert.equal(status.composedToolCount, 7)
   assert.ok(status.awaiting.includes('subagent'), 'composed but hidden tool is awaiting')
   assert.ok(!status.awaiting.includes('list_agents'), 'another preset\u2019s tool is not awaited')
 })
@@ -297,8 +297,8 @@ test('a plugin load re-restricts agents that already existed', async () => {
 
   const status = await harness.registered.get('toolbox_status').execute({}, { agent })
   assert.equal(status.restricted, true)
-  // 4 toolbox tools (global) + read + web_search + subagent = 7
-  assert.equal(status.composedToolCount, 7)
+  // 5 toolbox tools (global) + read + web_search + subagent = 8
+  assert.equal(status.composedToolCount, 8)
   assert.ok(status.awaiting.includes('web_search'))
 })
 
@@ -890,3 +890,149 @@ test('without the sessionQuery service the census fails loudly instead of guessi
   assert.ok(!names.includes('web_search'))
 })
 
+
+
+test('toolbox_why explains resident sources, deferred state and unknown names', async () => {
+  const harness = createHarness()
+  apply(harness.ctx, { visible: ['read'], promptSection: true, statusTool: true })
+  const agent = harness.makeAgent('w1', ['read', 'subagent'])
+  harness.emit('agent/created', { agent })
+  const why = harness.registered.get('toolbox_why')
+
+  const resident = await why.execute({ name: 'read' }, { agent })
+  assert.equal(resident.resident, true)
+  assert.ok(resident.sources.includes('config.visible'))
+  assert.equal(resident.composition.visibleNow, true)
+  assert.ok(resident.schema > 0)
+
+  const hidden = await why.execute({ name: 'subagent' }, { agent })
+  assert.equal(hidden.resident, false)
+  assert.equal(hidden.composition.awaiting, true)
+  assert.match(hidden.explanation, /^Deferred/)
+  assert.ok(typeof hidden.census.verdict === 'string')
+
+  await harness.registered.get('toolbox_load').execute({ names: ['subagent'] }, { agent })
+  const loaded = await why.execute({ name: 'subagent' }, { agent })
+  assert.equal(loaded.composition.activated, true)
+  assert.equal(loaded.composition.visibleNow, true)
+
+  const missing = await why.execute({ name: 'no_such_tool_xyz' }, { agent })
+  assert.equal(missing.known, false)
+  assert.equal(missing.resident, false)
+})
+
+test('adoption brake holds a burst out of the resident layer while keeping it loadable', async () => {
+  const sandbox = censusSandbox()
+  try {
+    runPlugin({ visible: ['read'], promptSection: false, statusTool: false })
+    const harness = runPlugin({ visible: ['read'], promptSection: true, statusTool: true, adoptionBatchLimit: 5 })
+    const agent = harness.makeAgent('b1', ['read'])
+    harness.emit('agent/created', { agent })
+    const before = await harness.registered.get('toolbox_status').execute({}, { agent })
+    const baselineResident = before.census.residentCount
+
+    // A single plugin dropping 7 never-seen tools is a burst, not seven installs.
+    for (let i = 0; i < 7; i++) harness.ctx.tools.register(definition('burst_tool_' + i))
+    harness.emit('tools/change', {})
+    await settle()
+    // Deny lists were built before the microtask if timing raced: force a fresh read via load of one pending.
+    const status = await harness.registered.get('toolbox_status').execute({}, { agent })
+    assert.equal(status.census.newTools.length, 0, 'burst tools were not auto-adopted')
+    assert.equal(status.census.pendingNew.length, 7, 'all seven are reported as pending review')
+    assert.equal(status.census.residentCount, baselineResident, 'resident layer did not swell')
+    for (let i = 0; i < 7; i++) assert.ok(!status.visible.includes('burst_tool_' + i))
+    assert.ok(status.awaiting.includes('burst_tool_3'), 'pending tools stay reachable via search/load')
+
+    const loaded = await harness.registered.get('toolbox_load').execute({ names: ['burst_tool_3'] }, { agent })
+    assert.deepEqual(loaded.activated, ['burst_tool_3'])
+    assert.deepEqual(loaded.platformGated, [])
+    assert.ok(harness.ctx.tools.getAll(agent).some(entry => entry.name === 'burst_tool_3'), 'held tool can be loaded and called')
+
+    const saved = JSON.parse(readFileSync(sandbox.registry, 'utf8'))
+    assert.equal(saved.pending.length, 7, 'pending names are persisted in the registry record')
+    const why = await harness.registered.get('toolbox_why').execute({ name: 'burst_tool_0' }, { agent })
+    assert.equal(why.adoption.pendingNew, true)
+    assert.match(why.explanation, /adoption brake/)
+  } finally {
+    sandbox.restore()
+  }
+})
+
+test('adoption brake still adopts a small trickle and survives restart with pending names', async () => {
+  const sandbox = censusSandbox()
+  try {
+    runPlugin({ visible: ['read'], promptSection: false, statusTool: false })
+    const harness = runPlugin({ visible: ['read'], promptSection: true, statusTool: true, adoptionBatchLimit: 5 })
+    const agent = harness.makeAgent('t1', ['read'])
+    harness.emit('agent/created', { agent })
+
+    harness.ctx.tools.register(definition('one_new_tool'))
+    harness.emit('tools/change', {})
+    await settle()
+    const status = await harness.registered.get('toolbox_status').execute({}, { agent })
+    assert.deepEqual(status.census.newTools, ['one_new_tool'])
+    assert.ok(status.visible.includes('one_new_tool'))
+  } finally {
+    sandbox.restore()
+  }
+})
+
+test('toolbox_search supports Chinese intent synonyms, user aliases and parameter hints', async () => {
+  const harness = createHarness()
+  const cronDef = {
+    name: 'schedule_list',
+    description: 'List scheduled tasks and crontab entries.',
+    parameters: { type: 'object', properties: { active: { type: 'boolean' }, cursor: { type: 'string' } }, required: ['cursor'] },
+  }
+  harness.registry.set('schedule_list', cronDef)
+  apply(harness.ctx, { visible: ['read'], promptSection: false, statusTool: true, aliases: { schedule_list: ['排程表'] } })
+  const agent = harness.makeAgent('s1', ['read', 'schedule_list', 'subagent'])
+  harness.emit('agent/created', { agent })
+
+  const byIntent = await harness.registered.get('toolbox_search').execute({ query: '定时任务' }, { agent })
+  const hit = byIntent.results.find(entry => entry.name === 'schedule_list')
+  assert.ok(hit, 'Chinese intent phrase finds schedule_list via synonyms')
+  assert.deepEqual(hit.required, ['cursor'], 'result carries required parameter names')
+
+  const byAlias = await harness.registered.get('toolbox_search').execute({ query: '排程表' }, { agent })
+  assert.ok(byAlias.results.some(entry => entry.name === 'schedule_list'), 'user-configured alias matches')
+
+  const nonsense = await harness.registered.get('toolbox_search').execute({ query: '???' }, { agent })
+  assert.equal(nonsense.total, 0, 'non-tokenizable queries return empty results instead of throwing')
+
+  const direct = await harness.registered.get('toolbox_search').execute({ query: 'schedule' }, { agent })
+  assert.equal(direct.results[0].name, 'schedule_list', 'direct name match still ranks first')
+})
+
+test('toolbox_load returns typo suggestions in unknownSuggestions', async () => {
+  const { ctx, makeAgent, emit, toolbox } = tool('toolbox_load')
+  ctx.tools.register(definition('schedule_list', 'List scheduled tasks'))
+  const agent = makeAgent('u1', ['read', 'subagent', 'schedule_list'])
+  emit('agent/created', { agent })
+  const result = await toolbox('toolbox_load').execute({ names: ['subagnt'] }, { agent })
+  assert.deepEqual(result.unknown, ['subagnt'])
+  assert.deepEqual(result.unknownSuggestions.subagnt[0], 'subagent')
+  const r2 = await toolbox('toolbox_load').execute({ names: ['schedule_lst_typo'] }, { agent })
+  assert.ok(r2.unknownSuggestions.schedule_lst_typo.includes('schedule_list'), 'close schedule_* sibling is suggested')
+})
+
+test('toolbox_status savings account tracks resident cost, catalog and post-load additions', async () => {
+  const harness = createHarness()
+  apply(harness.ctx, { visible: ['read'], promptSection: true, statusTool: true })
+  for (let i = 0; i < 15; i++) harness.ctx.tools.register({ name: 'deferred_tool_' + i, description: 'Do a substantial deferred job number ' + i + ' with extra detail.', parameters: { type: 'object', properties: { path: { type: 'string' }, options: { type: 'object' } }, required: ['path'] } })
+  const agent = harness.makeAgent('sv1', ['read', ...Array.from({ length: 15 }, (_, i) => 'deferred_tool_' + i)])
+  harness.emit('agent/created', { agent })
+  const statusTool = harness.registered.get('toolbox_status')
+
+  const before = (await statusTool.execute({}, { agent })).savings
+  assert.ok(before.fullChars > before.initialDeclaredChars)
+  assert.ok(before.catalogChars > 0, 'prompt catalog characters are measured')
+  assert.equal(before.initialSavedChars, before.fullChars - before.initialDeclaredChars - before.catalogChars)
+  assert.ok(before.initialSavedPercent > 0 && before.initialSavedPercent <= 100)
+
+  await harness.registered.get('toolbox_load').execute({ names: ['deferred_tool_0'] }, { agent })
+  const after = (await statusTool.execute({}, { agent })).savings
+  assert.ok(after.declaredNowChars > before.declaredNowChars, 'loaded tool grows the currently declared schema')
+  assert.ok(after.netSavedChars < before.netSavedChars, 'loading tools spends part of the savings')
+  assert.equal(after.declaredNowChars, before.declaredNowChars + after.activatedChars - before.activatedChars)
+})

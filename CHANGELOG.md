@@ -4,6 +4,42 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] — 2026-12-26
+
+### Added
+
+- **`toolbox_why(name)` — why a tool is resident, deferred, adopted, or held.**
+  Returns its resident sources (`census` / `default-list` / `config.visible` / `adopted-new-tool`),
+  whether this agent currently sees or defers it, its declaration size, the recorded census row
+  with thresholds and a verdict, and the adoption state. Registered alongside `toolbox_*`
+  (always visible, never deferred itself) because `TOOLBOX` lists the meta tools.
+- **Adoption brake (`adoptionBatchLimit`, default `5`, `0` disables).**
+  Previously any never-before-seen global tool appearing after startup became resident
+  immediately — up to the 32-name `adopted` cap. Today a single install dropping 11 IM tools
+  (or a worse burst) adds straight to the resident layer. Now names are collected inside a
+  150 ms burst window: a trickle of `<= adoptionBatchLimit` still becomes resident as before,
+  but a larger burst is held in `pending` (`toolbox_status.census.pendingNew`, persisted in
+  `registry.json` as `pending`). Held tools stay loadable through `toolbox_load` and are
+  absorbed by the next non-dry-run `toolbox_census`.
+- **`toolbox_status.savings` — declaration-cost accounting.**
+  Reports `fullChars` (all non-`run_code` tools of the composition), `initialDeclaredChars`,
+  `catalogChars` (actual prompt catalog length), `declaredNowChars` (tools visible to this
+  step right now), `activatedChars`, `initialSavedChars` / `initialSavedPercent`, and
+  `netSavedChars` (remaining savings after tools have been loaded). Character metric matches
+  the census (`JSON.stringify` of the tool definition); no guessed token counts.
+  `toolbox_status.census` also gains `pendingNew` and `residentBreakdown`.
+
+### Improved
+
+- **`toolbox_search`: Chinese intent synonyms, user `aliases`, and parameter hints.**
+  Queries tokenize CJK runs (full run + 2-grams) as well as ASCII words. A built-in intent
+  vocabulary (`读文件` -> `read`/`file`, `定时任务` -> `schedule`/`cron`, `shell` -> `pwsh`/`bash`, …)
+  and configurable `aliases: { tool_name: ['keyword', …] }` match tools whose descriptions do
+  not contain the query words. Direct matches rank ahead of synonym-only matches; non-tokenizable
+  queries return `total: 0` instead of throwing; results include `required` parameter names.
+- **`toolbox_load`: `unknownSuggestions` for mistyped names.**
+  When a name lands in `unknown`, `unknownSuggestions` offers up to three
+  close candidates (prefix / substring / shared prefix / bounded Levenshtein distance) from the tool pool.
 ## [0.1.10] — 2026-12-19
 
 ### Fixed

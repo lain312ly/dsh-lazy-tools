@@ -88,6 +88,21 @@
 - 普查一旦**测到**某个采纳项（窗口内被调用过），就把它从 `adopted` 里删掉，交回普查规则判定；
   安装里已经没有的名字也一并清掉；
 - `newTools: "deferred"` 恢复旧行为（先藏起来，靠 `toolbox_search` / `toolbox_load` 或下一轮普查）。
+**采纳刹车（0.2.0 起，`adoptionBatchLimit: 5`）**：批量观察窗（150ms）内新出现的未见过工具数**超过 5 个**时，这一批**全部**
+不直接进常驻层，而是记进 `pending`（`toolbox_status.census.pendingNew` 与 `registry.json` 的 `pending` 字段，重启后仍在）。
+被拦下的工具**照样能用 `toolbox_load` 加载**（只是先被藏起，不会自动常驻把工具面撑回去）；下次非 dryRun 的普查会把它们
+一并测进去，由用量决定去留。设 `adoptionBatchLimit: 0` 可关闭刹车。累计 `adopted` 超过 32 也仍按原规则整体忽略并告警。
+
+## 辅助诊断与搜索（0.2.0 增强）
+
+- `toolbox_why(name)`（随 `toolbox_*` 一起常驻可见）：回答某个工具为什么常驻/被藏/被采纳/被刹车拦下，给出 resident 来源、
+  声明字符数、最近 census 行与 thresholds 判定，以及当前会话里 `visibleNow / awaiting / activated / gated` 状态。
+- `toolbox_search`：除名称与描述外，支持中文意图词（内置同义词，如「读文件」「定时任务」「shell」「子代理」）和配置里的
+  `aliases: { tool_name: ['额外关键词'] }`；结果附带 `required`（必填参数名）。非关键词查询返回空列表而不报错。
+- `toolbox_load`：名字拼错（落入 `unknown`）时返回 `unknownSuggestions` 给出最多 3 个相近工具名。
+- `toolbox_status.savings`：按声明字符数（与普查 `schemaChars` 同口径）报 `fullChars`、`initialDeclaredChars`、`catalogChars`、
+  当前可见的 `declaredNowChars`、增量 `activatedChars`、`initialSavedChars` / `initialSavedPercent` 和 `netSavedChars`
+  （扣除已加载工具后当前仍省的声明量）。
 
 ## 配置（`cordis.patch.yml` 的 `lazy-tools` 行）
 
@@ -100,6 +115,8 @@
 | `statusTool` | `true` | 是否注册 `toolbox_status` |
 | `resumePreserve` | `true` | 续聊时把历史里已声明的工具视为已加载 |
 | `newTools` | `"resident"` | 装插件时新注册的工具放哪层：`"resident"` / `"deferred"` |
+| `adoptionBatchLimit` | `5` | 一次批量新工具超过该数量时先拦进 `pending`（0 = 关闭） |
+| `aliases` | `{}` | `toolbox_search` 额外关键词：工具名 -> 关键词数组 |
 | `census.enabled` | `true` | 是否定期自动普查 |
 | `census.intervalDays` | `30` | 间隔天数，`0` = 只手动 |
 | `census.windowDays` | `30` | 统计窗口 |

@@ -11,7 +11,7 @@
 > It never makes a tool unavailable: it only changes when a tool appears in the tool table, and the model can restore
 > any hidden tool in one step.
 >
-> Install: **Plugin Manager → Install bundle → `github:lain312ly/dsh-lazy-tools#v0.1.10`**
+> Install: **Plugin Manager → Install bundle → `github:lain312ly/dsh-lazy-tools#v0.2.0`**
 
 ## 它解决的问题
 
@@ -54,10 +54,10 @@
 **方式一：GUI**（推荐）— 打开插件管理，安装 bundle，填：
 
 ```
-github:lain312ly/dsh-lazy-tools#v0.1.10
+github:lain312ly/dsh-lazy-tools#v0.2.0
 ```
 
-**方式二：让 agent 装** — 对 agent 说「安装 `github:lain312ly/dsh-lazy-tools#v0.1.10` 这个 bundle」，
+**方式二：让 agent 装** — 对 agent 说「安装 `github:lain312ly/dsh-lazy-tools#v0.2.0` 这个 bundle」，
 它会调用 `plugin_manager` 的 `install_bundle`（target 同上）。
 
 **方式三：手动** — 往 `~/.dsh/profiles/<profile>/package.json` 加依赖与 bundle 条目：
@@ -65,7 +65,7 @@ github:lain312ly/dsh-lazy-tools#v0.1.10
 ```json
 {
   "dependencies": {
-    "dsh-lazy-tools": "github:lain312ly/dsh-lazy-tools#v0.1.10"
+    "dsh-lazy-tools": "github:lain312ly/dsh-lazy-tools#v0.2.0"
   },
   "dsh": {
     "profile": {
@@ -103,6 +103,8 @@ github:lain312ly/dsh-lazy-tools#v0.1.10
 | `statusTool` | `true` | 是否注册 `toolbox_status` |
 | `resumePreserve` | `true` | 续聊时把历史里已声明的工具视为已加载 |
 | `newTools` | `"resident"` | 装插件时新注册的工具放哪层：`"resident"`（直接常驻）/ `"deferred"`（先藏起来等普查） |
+| `adoptionBatchLimit` | `5` | 150ms 内出现超过这么多「从未见过」的新工具时不直接常驻，先扣在 `census.pendingNew` 等普查；`0` 关闭 |
+| `aliases` | `{}` | 给 `toolbox_search` 配的额外搜索词，如 `{ "schedule_list": ["定时任务"] }` |
 | `census.enabled` | `true` | 是否定期自动普查 |
 | `census.intervalDays` | `30` | 两次普查的间隔天数，**`0` = 只手动跑**（`toolbox_census`） |
 | `census.windowDays` | `30` | 统计窗口 |
@@ -132,7 +134,7 @@ github:lain312ly/dsh-lazy-tools#v0.1.10
 - 日均 ≥`minCallsPerDay`（默认 3）且 schema ≤`maxSchemaChars`（默认 1500 字符）→ 常驻；
 - 日均 ≥`dominantCallsPerDay`（默认 50）→ 无论 schema 多大都常驻（`pwsh` 就是这一条保住的：schema 5.0k，
   但日均 60 次，藏它只会给每个会话加一步加载）；
-- 其余 → 延迟层；`run_code` 永远常驻且不能写进 `visible`；`toolbox_*` 四个工具自动可用；
+- 其余 → 延迟层；`run_code` 永远常驻且不能写进 `visible`；`toolbox_*` 五个工具（含 `toolbox_why`）自动可用；
 - **新装插件的工具不参与这条判定**，它们直接常驻（见下）。
 
 装插件时新注册的工具没有历史可查，所以 `newTools`（默认 `"resident"`）让它们当场进常驻层，并记进
@@ -162,6 +164,7 @@ CUA 驱动的工具（本机 90 多个）全当成新插件采纳，常驻层覆
 | 方式 | 用法 |
 | --- | --- |
 | 让模型跑一次 | `toolbox_census`（`dryRun: true` 只报不改），会顺手把结果写进记录并重置间隔 |
+| 查某个工具为什么在/不在常驻层 | `toolbox_why({ "name": "fl_bash" })`（来源、调用量/阈值、census 判定、是否被采纳刹车拦下） |
 | 看当前状态 | `toolbox_status` 的 `census` 字段：`source`、`lastRunAt`、`nextRunAt`、`measuredDays`、`sessions`、`calls`、`residentCount`、`record` |
 | 不开 DSH 先看看 | `python scripts/tool-census.py`（只读日志、不写文件，需要 Python 3.10+ 与 `zstandard`） |
 

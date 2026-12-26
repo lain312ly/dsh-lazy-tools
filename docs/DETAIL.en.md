@@ -103,6 +103,19 @@ load step before the first use. Hence `newTools: "resident"` (the default):
 - once a census actually **measures** the name (it was called inside the window), the name leaves the adopted set and the
   census rule takes over; names the installation no longer registers are pruned too;
 - `newTools: "deferred"` restores the old hide-first behaviour.
+**Adoption brake (`adoptionBatchLimit: 5` from 0.2.0)**: names are considered inside a 150 ms burst window. When a
+burst contains more than `adoptionBatchLimit` never-before-seen names, the whole burst is held in `pending`
+(`toolbox_status.census.pendingNew`, persisted in `registry.json`) instead of joining the resident layer. Held
+tools remain loadable via `toolbox_load` and are measured by the next non-dry-run `toolbox_census`. `0` disables.
+
+## Diagnostics and search (0.2.0)
+
+- `toolbox_why(name)` (always visible with `toolbox_*`): resident sources, declaration size, census row vs thresholds,
+  adoption state, and this agent's `visibleNow / awaiting / activated / gated` flags.
+- `toolbox_search`: Chinese intent synonyms and configurable `aliases: { name: [words] }`; results include `required`.
+- `toolbox_load`: returns `unknownSuggestions` (up to 3 close candidates) for names in `unknown`.
+- `toolbox_status.savings`: character-level declaration accounting (`fullChars`, `initialDeclaredChars`, `catalogChars`,
+  `declaredNowChars`, `initialSavedChars`/`initialSavedPercent`, `netSavedChars`).
 
 ## Configuration (the `lazy-tools` row in `cordis.patch.yml`)
 
@@ -115,6 +128,8 @@ load step before the first use. Hence `newTools: "resident"` (the default):
 | `statusTool` | `true` | Register `toolbox_status` |
 | `resumePreserve` | `true` | Treat tools declared earlier in the session as loaded on resume |
 | `newTools` | `"resident"` | Where a plugin install's new tools go: `"resident"` / `"deferred"` |
+| `adoptionBatchLimit` | `5` | Hold bursts larger than this out of the resident layer (0 = off) |
+| `aliases` | `{}` | Extra `toolbox_search` keywords per tool name |
 | `census.enabled` | `true` | Run the scheduled census at all |
 | `census.intervalDays` | `30` | Days between runs; `0` keeps it manual |
 | `census.windowDays` | `30` | Look-back window |
