@@ -1,13 +1,14 @@
 # 维护记录
 
 每周六 08:00 有一个会话任务做插件可用性检测：跑 `npm run check` / `npm test`、用真实会话冒烟、
-把结论写回这里并推到 `main`；发现 bug 就修，小修在当前次版本线上发四段 tag（现在 `v0.1.9.x`），
-大问题发下一个次版本（现在 `v0.1.10`），规则见 [CONTRIBUTING](../CONTRIBUTING.md#版本号规则)。
+把结论写回这里并推到 `main`；发现 bug 就修，小修在当前次版本线上发四段 tag（现在 `v0.1.10.x`），
+大问题发下一个次版本（现在 `v0.1.11`），规则见 [CONTRIBUTING](../CONTRIBUTING.md#版本号规则)。
 
 **新记录加在表格顶部**，详情写在该行对应的分节里。表格只放结论与证据指针，长内容进分节。
 
 | 日期 | DSH / Desktop | 结论 | 发版 | 详情 |
 | --- | --- | --- | --- | --- |
+| 2026-12-26（定时） | 0.3.0-rc.3 / 2.0.29-next（升级） | **可用，无改动**；v0.1.10 的 `getAll()`+PTC `bindings()` 仍正常；新工具采纳 14 个（日志逐条对应），gated 空 | 未发版 | 本节 |
 | 2026-12-19（定时） | **0.3.0-rc.2 / 2.0.28-next（升级）** | **DSH 0.3 移除 `tools.definitions()` → 插件静默失效（`restricted:false`）；已修** | `v0.1.10` | 本节 |
 | 2026-12-12（提前执行 12-19 周检） | 0.2.2-rc.5 / 2.0.24-next（未变） | **可用，无改动**；真实会话冒烟 load→调用闭合，`awaiting ∩ gated = ∅` | 未发版 | 本节 |
 | 2026-12-12（手动，接手） | 0.2.2-rc.5 / 2.0.24-next（未变） | **可用，无改动**；HANDOFF §9 接手清单全过 | 未发版 | 本节 |
@@ -15,6 +16,30 @@
 | 2026-12-05（定时） | 0.2.2-rc.5 / 2.0.24-next（未变） | **0.1.7 回归：新工具采纳吞掉整个工具面，`restricted:false`**；已修 | `v0.1.8` | 本节 |
 | 2026-11-28（定时） | 0.2.2-rc.5 / 2.0.24-next（未变） | 可用，无改动 | 未发版 | 本节 |
 | 2026-11-24（手动，非定时） | 0.2.2-rc.5 / 2.0.24-next | 可用；顺手修掉提示词目录的误报 | `v0.1.5.1` | 本节 |
+
+## 2026-12-26 — 定时周检：DSH 0.3.0-rc.3 / Desktop 2.0.29-next，可用，无改动
+
+**结论**：可用，无改动（未发版）。DSH 从 0.3.0-rc.2 升到 **0.3.0-rc.3**，Desktop 2.0.28-next → **2.0.29-next**；上周 `v0.1.10` 的 `getAll()` + PTC `bindings()` 迁移在 rc.3 上照常工作。
+
+**环境**：`@deepseek-ai/dsh` / `@deepseek-ai/dsh-tools` **0.3.0-rc.3**（app.asar 内 package.json）、Desktop **2.0.29-next**（同处 `dsh-desktop-next`）、Node 24.19.0。
+工具面：composedToolCount 44 → **40**，visible 10 → **12**（多了 `designer`、`live_compact_context`），awaiting 30 → **24**（`connector_subagent`/`list_connector_agents`/`list_connector_sessions`/`read_connector_session` 没了；`cua_run_code`、`skill` 不再是延迟工具，request/header.tools 里直接有）。
+
+**静态**：`npm run check` 通过；`npm test` **30/30**（TEMP 指到可写目录，绕开已知 EPERM）。
+
+**本轮会话（session-f12d6522…，turn 7）**：
+- 初始 `toolbox_status`：`restricted:true`、`agentToolCount:16`、`composedToolCount:40`、`visible:12`（⊆ 16）、`awaitingCount:24`、`gated:[]`、`activated:[]`。visible = edit, read, write, read_image, todo_write, grep, web_fetch, job_output, web_search, fl_bash, designer, live_compact_context。
+- **load→调用**：`toolbox_search("schedule list")` 首条 `schedule_list`（loaded:false）→ `toolbox_load(["schedule_list"])` → `activated:["schedule_list"]`，platformGated/unknown/unavailable 全空 → 下一轮真调 `schedule_list({limit:5})` **成功** → 之后 `agentToolCount 17`、`awaitingCount 23`；再 load `list_agents`,`send_message`：19 / 21。
+- **tool-addition**：`toolbox_load` 后的下一步，`system/message`「The following replaces the earlier instructions from tools:sdk.」（seq 1708）里带上了 `schedule_list` 的完整 schema。PTC 预设下 request/header.tools 不随 load 变（本轮 6 条 request/header：初始 1 个 `run_code`；resume 后 3 个 `cua_run_code, run_code, skill`——都远小于 40 的 composed，且和上周一样走 system/message 的 tools:sdk 替换，没有单独的 `tool-addition` 记录）。
+- 提示词目录措辞：「Deferred tools of your preset, hidden from your tool list to save context: …」；无 `unknown tool` 报错（tool/result 无真实 unknown-tool 错误）。
+- `gated:[]` 与 awaiting 无交集（0.3 删了 `when`/`executable()`，见 12-19 节）。
+
+**census（只读，未改）**：`source:"census"`、lastRunAt `2026-11-27T14:45:36.182Z`、nextRunAt `2026-12-27T14:45:36.182Z`（= lastRunAt + 30d，算术吻合）、measuredDays 29.9、sessions 109、calls 10069、residentCount **25**、newTools **14**（newToolsPolicy resident）。
+- **newTools 14 / residentCount 25（上周 1 / 12）不是采纳失控**：`registry.json` 的 adopted 14 条逐个对得上宿主日志 `… was never seen in an earlier run, so it joined the resident layer`——12-19 02:41Z 11 个 `im_*`/`dsh_im_*`，12-22 11:19Z `live_compact_context`，12-25 08:37Z `designer`（+ 上上周的 `remote_list_host_web_services`）。`newToolsPolicy:"resident"` 下按设计采纳，每条只出现一次（不是重启风暴）；本周 visible 因此多了 designer、live_compact_context。
+- `toolbox_census({dryRun:true})`（只报不改）：145 sessions / 43077 calls / measuredDays 29.4；measured resident 29；相对 inForce added [list_agents, send_message, team_task_get, wait_agent]、removed [job_output]（未 applied）。没有手改 census.json / registry.json。
+
+**weekly-smoke（复用角色，独立会话）**：restricted:true、agentToolCount 16→17、composedToolCount 40、awaiting 24→23、gated:[]、visible 12；选 `list_agents`（非常驻、非 gated）→ search → load → 下一轮真调 `list_agents({})` 成功（lead running / weekly-smoke running）→ 之后 awaiting 23；全程无 unknown tool；目录措辞「Deferred tools of your preset」。另：它看到 `~/.dsh/profiles/desktop/cordis.patch.yml` 的 agent-preset-registry default/selectedDefault = **flash-lean-ptc-v3-5**，但本会话 session 头 `agentPreset` 仍记 `flash-lean-ptc-v3`（12-12 创建），日志无切换记录 → 本会话是否已切 v3-5 未证实。
+
+**新观察（未修，只报）**：0.3 起主机 stop/start 瞬间日志会出现 `could not read the global tool registry: The selected tool registry is unavailable…`（12-26 00:08:21Z 1 条）与成批 `could not restrict tools for session-…: cannot create effect on inactive context`（12-25 13:37:59Z `host runtime stopped` 同一秒 8 条）。均只见于重启/重载瞬间，之后本会话 restricted:true、工具面正常 → 判为瞬态告警，不是可用性回归。
 
 ## 2026-12-19 — 定时周检：DSH 升 0.3.0-rc.2，`tools.definitions()` 没了 → 插件静默失效，迁到 `getAll()` + PTC `bindings()`
 
