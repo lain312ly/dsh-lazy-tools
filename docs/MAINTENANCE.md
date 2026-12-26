@@ -41,6 +41,8 @@
 
 **新观察（未修，只报）**：0.3 起主机 stop/start 瞬间日志会出现 `could not read the global tool registry: The selected tool registry is unavailable…`（12-26 00:08:21Z 1 条）与成批 `could not restrict tools for session-…: cannot create effect on inactive context`（12-25 13:37:59Z `host runtime stopped` 同一秒 8 条）。均只见于重启/重载瞬间，之后本会话 restricted:true、工具面正常 → 判为瞬态告警，不是可用性回归。
 
+**CI**：`main` 报告提交 `0a4f199` 的 Actions run `51869227071` → **success**（未发版，无新 tag）。
+
 ## 2026-12-19 — 定时周检：DSH 升 0.3.0-rc.2，`tools.definitions()` 没了 → 插件静默失效，迁到 `getAll()` + PTC `bindings()`
 
 **结论**：这周 DSH 升级把插件打哑了（`restricted:false`、`agentToolCount:0`）。已修并发 `v0.1.10`。
