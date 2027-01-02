@@ -45,6 +45,8 @@
 - 启动/组合重建瞬间（如 `2027-01-02T01:23:52.019Z`）工具注册表尚未就绪，有一条 `could not read the global tool registry: The selected tool registry is unavailable…`；随后 `tools/change`/`agent/created` 触发重试恢复，盘上 `registry.json` 基线完好、无误采纳。未验证非 PTC native 预设下该窗口是否更长。
 - 少量已销毁/垂死临时 agent（id 无 `session-` 前缀，如 `a680cbc8…`、`be7c8e9b…`）在其 context 已 inactive 时调用 `toolbox_*`，`ensureState` 重试限制时报 `cannot create effect on inactive context`（异常已被 catch 只打警告；2026-12-26 的 rc.3 日志里已存在，不是 0.4 引入）。同一时段内核 `include:agent` 自己也报 `agent/disposed listener threw: TypeError: Cannot read properties of undefined (reading 'catch')`（非本插件监听器抛出）。均不影响活跃会话限制，超出周检修复范围未动。
 
+**CI**：`42439ab` 的 GitHub Actions run `53229448975` → **success**（`516246c..42439ab` 直接推送成功，未用代理）。
+
 **未验证**：非 PTC（native）预设的 0.4 真实会话冒烟（单测覆盖了 `getAll` 回退路径）；上述宿主日志噪音的根因未深挖。
 
 ## 2026-12-26 — 手动新增功能并发 `v0.2.0`（`toolbox_why` / 采纳刹车 / 搜索改进 / `savings`）
