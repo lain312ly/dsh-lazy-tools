@@ -1,13 +1,14 @@
 # 维护记录
 
 每周六 08:00 有一个会话任务做插件可用性检测：跑 `npm run check` / `npm test`、用真实会话冒烟、
-把结论写回这里并推到 `main`；发现 bug 就修，小修在当前次版本线上发四段 tag（现在 `v0.1.10.x`），
-大问题发下一个次版本（现在 `v0.1.11`），规则见 [CONTRIBUTING](../CONTRIBUTING.md#版本号规则)。
+把结论写回这里并推到 `main`；发现 bug 就修，小修在当前次版本线上发四段 tag（现在 `v0.2.0.x`），
+大问题发下一个次版本（现在 `v0.2.1`），规则见 [CONTRIBUTING](../CONTRIBUTING.md#版本号规则)。
 
 **新记录加在表格顶部**，详情写在该行对应的分节里。表格只放结论与证据指针，长内容进分节。
 
 | 日期 | DSH / Desktop | 结论 | 发版 | 详情 |
 | --- | --- | --- | --- | --- |
+| 2027-01-02（定时） | **0.4.0-rc.2 / 2.0.32-next（升级）** | **可用，无改动**；0.4 下限制与 load→调用链路双端闭合，`gated` 空、`census` 自洽 | 未发版 | 本节 |
 | 2026-12-26（手动，新功能） | 0.3.0-rc.3 / 2.0.29-next（同今日周检） | **新增 `toolbox_why`、采纳刹车、搜索改进、cost 摘要**；现场验证通过 | `v0.2.0` | 本节 |
 | 2026-12-26（定时） | 0.3.0-rc.3 / 2.0.29-next（升级） | **可用，无改动**；v0.1.10 的 `getAll()`+PTC `bindings()` 仍正常；新工具采纳 14 个（日志逐条对应），gated 空 | 未发版 | 本节 |
 | 2026-12-19（定时） | **0.3.0-rc.2 / 2.0.28-next（升级）** | **DSH 0.3 移除 `tools.definitions()` → 插件静默失效（`restricted:false`）；已修** | `v0.1.10` | 本节 |
@@ -17,6 +18,34 @@
 | 2026-12-05（定时） | 0.2.2-rc.5 / 2.0.24-next（未变） | **0.1.7 回归：新工具采纳吞掉整个工具面，`restricted:false`**；已修 | `v0.1.8` | 本节 |
 | 2026-11-28（定时） | 0.2.2-rc.5 / 2.0.24-next（未变） | 可用，无改动 | 未发版 | 本节 |
 | 2026-11-24（手动，非定时） | 0.2.2-rc.5 / 2.0.24-next | 可用；顺手修掉提示词目录的误报 | `v0.1.5.1` | 本节 |
+
+## 2027-01-02 — 定时周检：DSH 0.4.0-rc.2 / Desktop 2.0.32-next，可用，无改动
+
+**结论**：可用，无改动（未发版）。DSH 从 `0.3.0-rc.3` / `2.0.29-next` 升到 **`0.4.0-rc.2` / `2.0.32-next`**，`v0.2.0`（含 `toolbox_why`、采纳刹车、搜索改进、savings 摘要）在 0.4 上照常工作。
+
+**环境**：`@deepseek-ai/dsh` / `@deepseek-ai/dsh-tools` **0.4.0-rc.2**、Desktop（`dsh-desktop-next`）**2.0.32-next**（均读自 `app.asar` 内 `package.json`；`app.asar` mtime 为 12-31 16:02），Node **24.19.0**。最新 tag `v0.2.0`（HEAD `516246c`）。
+
+**静态**：`npm run check` 通过；`npm test` **36/36**（`TEMP`/`TMP` 指到可写临时目录绕开已知 EPERM）。
+
+**真实会话冒烟（本会话 `session-f12d6522-a14c-47f0-9560-0fbb99fd264b`）**：
+- 初始 `toolbox_status`：`restricted:true`、`agentToolCount:18`、`composedToolCount:41`、`visible` 13 项（fl_bash, read, edit, grep, write, read_image, wait_agent, send_message, list_agents, todo_write, web_fetch, web_search, designer，⊆18），`awaitingCount:23`、`gated:[]`、`activated:[]`。
+- **真 load 非常驻非 gated 工具并调用**：`toolbox_load(["schedule_list"])` → `activated:["schedule_list"]`、`unknown:[]`；下一步 `tools.schedule_list` 已进入 SDK 绑定，实际调用 `{ limit:5, active:true }` 成功返回 `total:3`（首条「每日检查 dsh-flash-presets 上游更新（仅本插件）」）。复查 status：`agentToolCount:19`、`awaitingCount:22`、`activated:["schedule_list"]`；`savings.initialSavedPercent` 76、`netSavedChars` 75,778 → 63,948（反映加载后当前声明增加）。
+- **会话日志证据**：`C:\Users\lain\.dsh\sessions\--D-AI-lain-code-learning--\session-f12d6522-a14c-47f0-9560-0fbb99fd264b\session.v4.jsonl.zstd`（读时 3,754 行）：19 条 `request/header` 的 `header.tools` 数量仅 **1～3**（`[run_code]` 或 `[cua_run_code, run_code, skill]`，远小于组成 41）；11 条 `system/message` 含 `Deferred tools of your preset`；load 后第 3,677 行的 `tools:sdk` 替换消息里含 `schedule_list:` TS 声明（0.3+ PTC 下 `tool_addition` 的等价下发形式）。`python scripts/verify-session-tools.py` **退出码 0**。
+
+**独立子代理 `weekly-smoke`（先 `list_agents` 复用 inactive 角色）**：
+- `restricted:true`、`agentToolCount:18→19`、`composedToolCount:41`、`awaitingCount:23→22`、`gated:[]`、`visible` 13 项（含 `designer`，`live_compact_context` 已不在常驻 visible）；`dropped:["skill"]`（平台预设不再挂载，被正确移出）。
+- 选 `glob`（非常驻、非 gated）：`toolbox_search("glob")` `total:1` 且带 `required:["pattern"]` → `toolbox_load(["glob"])` `activated:["glob"]` → 下一步真调 `glob({ pattern:"*.md", path:"D:\\AI-lain\\code-learning" })` 成功 `count:412`。全程 0 次 `unknown tool`、目录措辞为「Deferred tools of your preset」。
+
+**census / gated / 采纳刹车核对**：
+- `source:"census"`、`lastRunAt: 2026-12-27T14:47:40.624Z`、`nextRunAt: 2027-01-26T14:47:40.624Z`（未到期，自洽）；`residentCount:16`、`newTools` 仅 2 个（`designer`, `remote_list_host_web_services`）、`pendingNew:[]`。12-27 自动普查把 `wait_agent`/`send_message`/`list_agents` 纳入常驻，`residentCount` 规模正常（不是采纳失控）。
+- `toolbox_census({ dryRun: true })`：113 sessions、49,853 calls、`failedSessions:0`、`resident` 16 个、`added:[]`、`removed:[]`——与现网常驻层完全一致。`census.json` 和 `registry.json` 均未手改（只读确认 `registry.json` 为 `known:90, adopted:2, pending:0`）。
+- `gated` 恒 `[]`（0.4 仍无 `tools.executable()` / step-time `when`），`gated ∩ awaiting = ∅`。
+
+**宿主日志观察（非阻塞，按范围未改代码）**：
+- 启动/组合重建瞬间（如 `2027-01-02T01:23:52.019Z`）工具注册表尚未就绪，有一条 `could not read the global tool registry: The selected tool registry is unavailable…`；随后 `tools/change`/`agent/created` 触发重试恢复，盘上 `registry.json` 基线完好、无误采纳。未验证非 PTC native 预设下该窗口是否更长。
+- 少量已销毁/垂死临时 agent（id 无 `session-` 前缀，如 `a680cbc8…`、`be7c8e9b…`）在其 context 已 inactive 时调用 `toolbox_*`，`ensureState` 重试限制时报 `cannot create effect on inactive context`（异常已被 catch 只打警告；2026-12-26 的 rc.3 日志里已存在，不是 0.4 引入）。同一时段内核 `include:agent` 自己也报 `agent/disposed listener threw: TypeError: Cannot read properties of undefined (reading 'catch')`（非本插件监听器抛出）。均不影响活跃会话限制，超出周检修复范围未动。
+
+**未验证**：非 PTC（native）预设的 0.4 真实会话冒烟（单测覆盖了 `getAll` 回退路径）；上述宿主日志噪音的根因未深挖。
 
 ## 2026-12-26 — 手动新增功能并发 `v0.2.0`（`toolbox_why` / 采纳刹车 / 搜索改进 / `savings`）
 
